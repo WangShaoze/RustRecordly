@@ -1,11 +1,13 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
-import { recentProjects, openProject, createProjectFromRecording } from '../stores/project.js'
+import ConfirmDialog from '../components/ConfirmDialog.vue'
+import { recentProjects, openProject, createProjectFromRecording, deleteProject } from '../stores/project.js'
 import {
   collections,
   recordingAssets,
   importRecordingFromDisk,
+  deleteAsset,
 } from '../stores/assets.js'
 
 /**
@@ -60,6 +62,42 @@ async function pickFromDisk() {
   const asset = await importRecordingFromDisk()
   if (asset) importing.value = asset.id
 }
+
+// ---------------- 删除 ----------------
+const pendingDelete = ref(null)
+const deleteError = ref('')
+
+function askDeleteProject(p) {
+  deleteError.value = ''
+  pendingDelete.value = { kind: 'project', id: p.id, name: p.name, physical: p.id.startsWith('rec:') }
+}
+
+function askDeleteRecording(r) {
+  deleteError.value = ''
+  pendingDelete.value = { kind: 'recording', id: r.id, name: r.name, physical: true }
+}
+
+const deleteMessage = computed(() => {
+  const d = pendingDelete.value
+  if (!d) return ''
+  if (d.kind === 'project') {
+    return d.physical
+      ? `删除项目「${d.name}」？\n该项目由录制文件生成，将同步删除对应的磁盘视频文件，此操作不可恢复。`
+      : `删除项目「${d.name}」？\n仅移除项目记录，不会删除关联素材文件。`
+  }
+  return `删除录制「${d.name}」？\n将同时删除磁盘上的视频文件，此操作不可恢复。`
+})
+
+async function confirmDelete() {
+  const d = pendingDelete.value
+  if (!d) return
+  const ok = d.kind === 'project' ? await deleteProject(d.id) : await deleteAsset(d.id)
+  if (!ok) {
+    deleteError.value = '删除失败：文件可能被占用或不在录制目录中，请检查后重试。'
+    return
+  }
+  pendingDelete.value = null
+}
 </script>
 
 <template>
@@ -100,11 +138,14 @@ async function pickFromDisk() {
           <span>没有匹配的项目</span>
           <em class="font-data">NO MATCHING PROJECT</em>
         </div>
-        <button
+        <div
           v-for="p in filteredProjects"
           :key="p.id"
           class="row"
+          role="button"
+          tabindex="0"
           @click="open(p)"
+          @keyup.enter="open(p)"
         >
           <span class="row-thumb" :style="{ background: p.hue }">
             <span class="rt-play"><AppIcon name="play" :size="16" /></span>
@@ -117,8 +158,11 @@ async function pickFromDisk() {
           <span class="row-side">
             <span class="row-updated font-data">{{ p.updated }}</span>
             <span class="row-open">打开 →</span>
+            <button class="row-del" title="删除项目" @click.stop="askDeleteProject(p)">
+              <AppIcon name="trash" :size="14" />
+            </button>
           </span>
-        </button>
+        </div>
         <div class="foot-action">
           <button class="btn btn-ghost btn-sm" @click="activeTab = 'recording'">
             <AppIcon name="video" :size="15" /> 查看已有录制…
@@ -158,6 +202,14 @@ async function pickFromDisk() {
               :disabled="r.status === 'processing'"
               @click="createFrom(r)"
             >创建项目</button>
+            <button
+              class="row-del"
+              title="删除录制"
+              :disabled="r.status === 'processing'"
+              @click.stop="askDeleteRecording(r)"
+            >
+              <AppIcon name="trash" :size="14" />
+            </button>
           </span>
         </div>
         <div class="foot-action">
@@ -168,6 +220,19 @@ async function pickFromDisk() {
         </div>
       </section>
     </div>
+
+    <ConfirmDialog
+      :visible="!!pendingDelete"
+      title="确认删除"
+      :message="deleteMessage"
+      :confirm-text="pendingDelete?.physical ? '删除文件' : '删除项目'"
+      @cancel="pendingDelete = null"
+      @confirm="confirmDelete"
+    >
+      <template v-if="deleteError">
+        <p class="delete-error">{{ deleteError }}</p>
+      </template>
+    </ConfirmDialog>
   </div>
 </template>
 
@@ -215,9 +280,10 @@ async function pickFromDisk() {
   display: flex; align-items: center; gap: 12px;
   width: 100%; padding: 9px 11px; text-align: left;
   border-radius: var(--radius-md); border: 1px solid var(--border-color);
-  background: var(--surface-panel); transition: all var(--transition);
+  background: var(--surface-panel); transition: all var(--transition); cursor: pointer;
 }
-button.row:hover { border-color: var(--color-indicator); background: var(--surface-hover); }
+.row:hover { border-color: var(--color-indicator); background: var(--surface-hover); }
+.row:focus-visible { outline: 2px solid var(--color-selected); outline-offset: 1px; }
 .row.processing { opacity: .6; }
 .row-thumb {
   width: 58px; height: 36px; border-radius: 5px; flex: 0 0 auto;
@@ -244,6 +310,15 @@ button.row:hover { border-color: var(--color-indicator); background: var(--surfa
 }
 button.row-open.as-btn:hover:not(:disabled) { background: var(--color-selected); color: #fff; border-color: var(--color-selected); }
 .row-open.as-btn:disabled { opacity: .5; cursor: not-allowed; }
+.row-del {
+  width: 26px; height: 26px; border-radius: 6px; flex: 0 0 auto;
+  display: grid; place-items: center; color: var(--text-muted);
+  opacity: .55; transition: all var(--transition);
+}
+.row:hover .row-del, .row-del:focus-visible { opacity: 1; }
+.row-del:hover { background: color-mix(in srgb, var(--color-danger) 14%, transparent); color: var(--color-danger); }
+.row-del:disabled { opacity: .3; cursor: not-allowed; }
+.delete-error { margin-top: 10px; font-size: 11px; color: var(--color-danger); }
 
 /* 空态 */
 .empty {

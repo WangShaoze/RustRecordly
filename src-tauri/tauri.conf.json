@@ -19,7 +19,8 @@
         "minWidth": 1024,
         "minHeight": 680,
         "decorations": false,
-        "center": true
+        "center": true,
+        "visible": false
       }
     ],
     "security": {
@@ -33,6 +34,9 @@
   "bundle": {
     "active": true,
     "icon": ["icons/icon.ico"],
-    "targets": ["nsis"]
+    "targets": ["nsis"],
+    "resources": {
+      "../tools/ffmpeg.exe": "tools/ffmpeg.exe"
+    }
   }
 }

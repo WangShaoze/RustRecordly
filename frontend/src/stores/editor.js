@@ -2,6 +2,7 @@ import { ref, computed } from 'vue'
 import { invoke, listen, assetUrl, isTauri } from '../api'
 import { importAssetToProject, releaseAsset, fmtDuration } from './assets'
 import { prepareOverlays, zoomItemsForExport } from './overlays'
+import { cursorItemsForExport } from './cursor'
 
 /**
  * 编辑器状态：时间轴片段 + 命令式编辑 + 历史栈 + 真实导出
@@ -385,6 +386,7 @@ export async function startExport(cfg) {
       corner_radius: cfg.cornerRadius || 0,
       background_image: cfg.backgroundImage || null,
       overlays, zooms,
+      cursor: cursorItemsForExport(),
       output_path: out,
     },
   }).catch((e) => ({ ok: false, error: String(e) }))

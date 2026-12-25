@@ -290,12 +290,15 @@ function goOpen(sub = 'project') {
 /* Columns：左中右三栏按比例伸缩 */
 .columns { display: grid; grid-template-columns: minmax(0, 1.7fr) minmax(250px, 0.85fr) minmax(220px, 0.75fr); gap: clamp(14px, 1.4vw, 20px); align-items: start; }
 .panel { padding: clamp(15px, 1.3vw, 20px); }
-.panel-head { display: flex; align-items: flex-start; justify-content: space-between; margin-bottom: clamp(12px, 1.2vh, 16px); }
+.panel-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; margin-bottom: clamp(12px, 1.2vh, 16px); }
 .panel-sub { font-size: 9px; color: var(--text-muted); letter-spacing: 1px; }
 .link-btn {
   display: inline-flex; align-items: center; gap: 2px;
-  font-size: 11px; color: var(--color-selected); font-weight: 600;
+  /* 不能被标题块挤压：按钮高度此前只有 15px 且无内边距，缩放后字形看着像被切一半 */
+  flex: 0 0 auto; white-space: nowrap; padding: 2px 0;
+  font-size: 11px; line-height: 1.6; color: var(--color-selected); font-weight: 600;
 }
+.link-btn svg { flex: 0 0 auto; }
 .link-btn:hover { text-decoration: underline; }
 
 /* Project grid：列数随容器宽度自动增减 */

@@ -2,7 +2,7 @@
 import { ref, onMounted } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import { theme as currentTheme } from '../stores/theme.js'
-import { fps as recordFps } from '../stores/tray.js'
+import { fps as recordFps, cameraPipEnabled, cameraPipPosition, CAMERA_POSITIONS } from '../stores/tray.js'
 import { invoke } from '../api'
 
 const activeGroup = ref('general')
@@ -73,6 +73,22 @@ function resetSettings() {
   lang.value = '简体中文'
   startup.value = '打开首页'
   recordFps.value = 30
+}
+
+// 录制自检：用与真实录制完全相同的命令录 3 秒，把「点了没反应」变成一句结论
+const diag = ref(null)
+const diagRunning = ref(false)
+async function runDiag() {
+  diagRunning.value = true
+  diag.value = null
+  try {
+    const r = await invoke('diagnose_recording', { seconds: 3 })
+    diag.value = r
+  } catch (e) {
+    diag.value = { ok: false, message: typeof e === 'string' ? e : (e?.message || '自检失败') }
+  } finally {
+    diagRunning.value = false
+  }
 }
 </script>
 
@@ -181,6 +197,40 @@ function resetSettings() {
               <div class="setting-row">
                 <div class="setting-info"><span class="setting-label">默认帧率</span><span class="setting-desc">新建录制使用的帧率</span></div>
                 <select v-model.number="recordFps" class="select narrow"><option :value="60">60 fps</option><option :value="30">30 fps</option><option :value="120">120 fps</option></select>
+              </div>
+            </section>
+
+            <section class="card settings-card">
+              <h2 class="section-title card-title">摄像头画中画</h2>
+              <p class="card-desc">仅在录制时真正启用摄像头才会显示画中画；当前版本摄像头采集尚未接入，配置会先保存。</p>
+              <div class="setting-row">
+                <div class="setting-info"><span class="setting-label">显示摄像头画中画</span><span class="setting-desc">关闭后即使启用摄像头也不显示</span></div>
+                <button class="switch" :class="{ on: cameraPipEnabled }" @click="cameraPipEnabled = !cameraPipEnabled"></button>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><span class="setting-label">画中画位置</span><span class="setting-desc">摄像头画面在视频中的九宫格位置</span></div>
+                <div class="pip-grid">
+                  <button
+                    v-for="p in CAMERA_POSITIONS" :key="p.id"
+                    class="pip-cell" :class="{ active: cameraPipPosition === p.id }"
+                    :title="p.label" @click="cameraPipPosition = p.id"
+                  >{{ p.label }}</button>
+                </div>
+              </div>
+            </section>
+
+            <section class="card settings-card">
+              <h2 class="section-title card-title">录制自检</h2>
+              <p class="card-desc">用与真实录制完全相同的命令录 3 秒，确认屏幕采集与编码链路是否正常。</p>
+              <div class="setting-row">
+                <div class="setting-info"><span class="setting-label">运行自检</span><span class="setting-desc">不产生任何文件；失败时直接给出真实原因</span></div>
+                <button class="btn btn-ghost btn-sm" :disabled="diagRunning" @click="runDiag">
+                  <AppIcon name="record" :size="14" /> {{ diagRunning ? '检测中…' : '开始自检' }}
+                </button>
+              </div>
+              <div v-if="diag" class="diag-result" :class="diag.ok ? 'ok' : 'bad'">
+                <span class="diag-badge font-data">{{ diag.ok ? '通过' : '未通过' }}</span>
+                <span class="diag-msg">{{ diag.message }}</span>
               </div>
             </section>
           </template>
@@ -315,6 +365,15 @@ function resetSettings() {
 
 .settings-actions { display: flex; justify-content: flex-end; gap: 10px; flex-wrap: wrap; }
 
+/* 录制自检结果 */
+.diag-result { display: flex; align-items: flex-start; gap: 9px; margin-top: 4px; padding: 11px 13px; border-radius: var(--radius-md); border: 1px solid var(--border-color); background: var(--surface-panel-2); }
+.diag-result.ok { border-color: color-mix(in srgb, var(--color-success) 34%, transparent); background: color-mix(in srgb, var(--color-success) 9%, transparent); }
+.diag-result.bad { border-color: color-mix(in srgb, var(--color-danger, #c73036) 34%, transparent); background: color-mix(in srgb, var(--color-danger, #c73036) 9%, transparent); }
+.diag-badge { flex: 0 0 auto; font-size: 9px; font-weight: 700; letter-spacing: .4px; padding: 3px 8px; border-radius: 4px; }
+.diag-result.ok .diag-badge { color: var(--color-success); background: color-mix(in srgb, var(--color-success) 16%, transparent); }
+.diag-result.bad .diag-badge { color: var(--color-danger, #c73036); background: color-mix(in srgb, var(--color-danger, #c73036) 16%, transparent); }
+.diag-msg { font-size: 11.5px; line-height: 1.6; color: var(--text-base); word-break: break-word; }
+
 .badge-na, .badge-ok { font-size: 9px; padding: 3px 8px; border-radius: 4px; white-space: nowrap; }
 .badge-na { color: var(--text-muted); background: var(--surface-panel-2); border: 1px solid var(--border-color); }
 .badge-ok { color: var(--color-success); background: color-mix(in srgb, var(--color-success) 12%, transparent); border: 1px solid color-mix(in srgb, var(--color-success) 30%, transparent); }
@@ -324,6 +383,10 @@ function resetSettings() {
 .shortcut-keys { display: flex; gap: 4px; }
 .shortcut-keys kbd { font-size: 10px; padding: 3px 7px; border-radius: 4px; background: var(--surface-panel-2); border: 1px solid var(--border-color); color: var(--text-strong); font-family: var(--font-data); }
 .shortcut-note { margin-top: 10px; line-height: 1.6; }
+.pip-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; width: 168px; }
+.pip-cell { padding: 5px 0; border-radius: 5px; font-size: 10px; color: var(--text-muted); background: var(--surface-panel-2); border: 1px solid var(--border-color); transition: all var(--transition); }
+.pip-cell:hover { border-color: var(--color-indicator); }
+.pip-cell.active { background: var(--color-selected); color: #fff; border-color: var(--color-selected); }
 
 @media (max-width: 900px) {
   .settings-layout { grid-template-columns: minmax(0, 1fr); }

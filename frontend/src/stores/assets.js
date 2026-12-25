@@ -1,5 +1,5 @@
 import { ref, computed } from 'vue'
-import { invoke, assetUrl } from '../api'
+import { invoke, isTauri, assetUrl } from '../api'
 
 /**
  * 全局素材集（Asset Collection）数据层 —— 真实后端版本
@@ -252,11 +252,11 @@ export function recordingAssets() {
 }
 
 /**
- * 从磁盘导入一个录制文件到指定素材集（真实文件选择器 + 后端探测）
+ * 从磁盘导入一个录制文件到指定素材集（文件选择器 → 复制到 recordings 目录 → 后端扫描）
  * @returns {Promise<object|null>} 导入的素材
  */
 export async function importRecordingFromDisk(collectionId) {
-  const path = await invoke('pick_video')
+  const path = await invoke('import_video')
   if (!path) return null
   const target =
     collections.value.find((c) => c.id === collectionId) ||
@@ -268,6 +268,45 @@ export async function importRecordingFromDisk(collectionId) {
   }
   await refreshAssets()
   return assets.value.find((a) => a.path === path) || null
+}
+
+/**
+ * 删除素材：物理删除对应录制文件，并清理归档路径与内存列表
+ * @returns {Promise<boolean>} 是否删除成功（后端拒绝或文件被占用时返回 false）
+ */
+export async function deleteAsset(assetId) {
+  const a = assets.value.find((x) => x.id === assetId)
+  if (!a || !a.path) return false
+  if (isTauri) {
+    let ok = false
+    try {
+      ok = await invoke('delete_recording', { path: a.path })
+    } catch (e) {
+      console.warn('delete_recording 失败', e)
+      return false
+    }
+    if (!ok) return false
+  }
+  for (const c of collections.value) {
+    if ((c.paths || []).some((p) => p === a.path)) {
+      c.paths = c.paths.filter((p) => p !== a.path)
+    }
+  }
+  persistCollections()
+  assets.value = assets.value.filter((x) => x.id !== assetId)
+  return true
+}
+
+/** 批量删除素材，返回成功数量与失败项名称 */
+export async function deleteAssets(assetIds) {
+  let count = 0
+  const failed = []
+  for (const id of assetIds) {
+    const a = assets.value.find((x) => x.id === id)
+    if (await deleteAsset(id)) count += 1
+    else if (a) failed.push(a.name)
+  }
+  return { count, failed }
 }
 
 /** 搜索与筛选 */

@@ -1,6 +1,7 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import AppIcon from './AppIcon.vue'
+import ConfirmDialog from './ConfirmDialog.vue'
 import {
   collections,
   assets,
@@ -8,6 +9,8 @@ import {
   collectionStats,
   importAssetToProject,
   relinkAsset,
+  deleteAsset,
+  deleteAssets,
   ASSET_KINDS,
 } from '../stores/assets.js'
 
@@ -86,6 +89,51 @@ function relink(asset) {
 function fmtSize(size) {
   if (!size || size === '—') return '—'
   return size
+}
+
+// ---------------- 删除 ----------------
+const pendingDelete = ref(null) // { ids: [], names: [], batch: boolean }
+const deleteError = ref('')
+
+function askDelete(a) {
+  deleteError.value = ''
+  pendingDelete.value = { ids: [a.id], names: [a.name], batch: false }
+}
+
+function askDeleteSelected() {
+  if (!selectedIds.value.size) return
+  deleteError.value = ''
+  const picked = list.value.filter((a) => selectedIds.value.has(a.id))
+  pendingDelete.value = {
+    ids: picked.map((a) => a.id),
+    names: picked.map((a) => a.name),
+    batch: true,
+  }
+}
+
+const deleteMessage = computed(() => {
+  const d = pendingDelete.value
+  if (!d) return ''
+  if (!d.batch) return `删除素材「${d.names[0]}」？\n将删除磁盘上的视频文件，此操作不可恢复。`
+  const preview = d.names.slice(0, 5).join('、') + (d.names.length > 5 ? ' 等' : '')
+  return `删除选中的 ${d.ids.length} 项素材？\n${preview}\n将删除磁盘上的视频文件，此操作不可恢复。`
+})
+
+async function confirmDelete() {
+  const d = pendingDelete.value
+  if (!d) return
+  const res = d.batch
+    ? await deleteAssets(d.ids)
+    : { count: (await deleteAsset(d.ids[0])) ? 1 : 0, failed: [] }
+  if (res.count < d.ids.length) {
+    deleteError.value = `成功删除 ${res.count} 项，${d.ids.length - res.count} 项失败：文件可能被占用或不在录制目录中。`
+    return
+  }
+  const gone = new Set(d.ids)
+  const s = new Set(selectedIds.value)
+  gone.forEach((id) => s.delete(id))
+  selectedIds.value = s
+  pendingDelete.value = null
 }
 </script>
 
@@ -170,6 +218,9 @@ function fmtSize(size) {
           <span v-if="a.refCount > 0" class="row-ref font-data" :title="`被 ${a.refCount} 处引用`">
             ×{{ a.refCount }}
           </span>
+          <button class="row-del" title="删除素材" @click.stop="askDelete(a)">
+            <AppIcon name="trash" :size="12" />
+          </button>
         </span>
       </div>
     </div>
@@ -180,10 +231,22 @@ function fmtSize(size) {
         {{ selectedIds.size === list.length && list.length > 0 ? '取消全选' : '全选' }}
       </button>
       <span class="lib-count font-data">{{ selectedIds.size }} 已选</span>
+      <button v-if="selectedIds.size > 0" class="lib-del" @click="askDeleteSelected">
+        <AppIcon name="trash" :size="12" /> 删除选中
+      </button>
       <button class="btn btn-primary btn-sm" :disabled="selectedIds.size === 0" @click="importSelected">
         <AppIcon name="plus" :size="14" /> 添加到项目
       </button>
     </div>
+
+    <ConfirmDialog
+      :visible="!!pendingDelete"
+      title="确认删除素材"
+      :message="deleteMessage"
+      confirm-text="删除文件"
+      @cancel="pendingDelete = null"
+      @confirm="confirmDelete"
+    />
   </div>
 </template>
 
@@ -231,6 +294,20 @@ function fmtSize(size) {
 .row-size { font-size: 9px; color: var(--text-muted); }
 .row-ref { font-size: 9px; color: var(--color-primary); background: color-mix(in srgb, var(--color-primary) 12%, transparent); padding: 1px 5px; border-radius: 999px; }
 .row-missing { color: var(--color-badge); display: grid; place-items: center; cursor: pointer; }
+.row-del {
+  width: 20px; height: 20px; border-radius: 4px; flex: 0 0 auto;
+  display: grid; place-items: center; color: var(--text-muted);
+  opacity: 0; transition: all var(--transition);
+}
+.asset-row:hover .row-del, .row-del:focus-visible { opacity: .85; }
+.row-del:hover { opacity: 1; background: color-mix(in srgb, var(--color-danger) 14%, transparent); color: var(--color-danger); }
+.lib-del {
+  display: inline-flex; align-items: center; gap: 4px;
+  font-size: 10px; color: var(--color-danger); font-weight: 600;
+  padding: 4px 7px; border-radius: 5px; transition: background var(--transition);
+}
+.lib-del:hover { background: color-mix(in srgb, var(--color-danger) 12%, transparent); }
+.delete-error { margin-top: 10px; font-size: 11px; color: var(--color-danger); }
 
 .lib-foot { flex: 0 0 auto; display: flex; align-items: center; gap: 8px; padding: 8px 10px; border-top: 1px solid var(--border-color); background: var(--surface-panel-2); }
 .lib-selectall { font-size: 10px; color: var(--color-selected); font-weight: 600; }

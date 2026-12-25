@@ -1,5 +1,5 @@
 import { ref, computed } from 'vue'
-import { recordingAssets } from './assets'
+import { recordingAssets, deleteAsset } from './assets'
 import {
   addAssetClip, resetClips, restoreTimeline, serializeTimeline, timelineDirty,
 } from './editor'
@@ -116,11 +116,35 @@ export function openProject(id) {
   if (custom?.timeline?.length) {
     restoreTimeline(custom.timeline)
     restoreOverlays(custom.overlays)
+    currentProject.value.restoredSavedOverlays = true
   } else if (p.assetId) {
     const asset = recordingAssets().find((a) => a.id === p.assetId)
     if (asset) addAssetClip(asset, false)
   }
   return currentProject.value
+}
+
+/**
+ * 删除项目：
+ * - 空项目（自定义）：删除 localStorage 中的项目记录，不触碰磁盘
+ * - 录制派生项目（rec:<assetId>）：同步删除对应的真实录制文件与素材归档
+ */
+export async function deleteProject(id) {
+  if (!id) return false
+  if (id.startsWith('rec:')) {
+    const ok = await deleteAsset(id.slice(4))
+    if (!ok) return false
+  } else {
+    const idx = customProjects.value.findIndex((x) => x.id === id)
+    if (idx < 0) return false
+    customProjects.value.splice(idx, 1)
+    persistCustomProjects()
+  }
+  if (currentProject.value?.id === id) {
+    currentProject.value = null
+    resetClips()
+  }
+  return true
 }
 
 /**

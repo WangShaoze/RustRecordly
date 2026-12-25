@@ -63,6 +63,7 @@ async function close() {
 .wc-btn {
   width: 44px;
   height: 100%;
+  min-height: 44px;
   display: grid;
   place-items: center;
   color: var(--text-muted);

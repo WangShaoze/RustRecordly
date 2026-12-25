@@ -6,8 +6,8 @@ import { collections, collectionStats } from '../stores/assets.js'
 import { invoke } from '../api'
 import {
   source, micOn, systemAudioOn, cameraOn, countdownSeconds, fps, quality,
-  targetCollectionId, recState, marks, timeDisplay, lastError,
-  startRecording, stopRecording, resetRecording, addMark, registeredAsset,
+  targetCollectionId, recState, marks, timeDisplay,
+  startRecording, stopRecording, resetRecording, togglePause, addMark, registeredAsset,
 } from '../stores/tray.js'
 
 const emit = defineEmits(['openLibrary'])
@@ -27,7 +27,7 @@ const sources = [
 const state = recState
 
 const stateLabel = computed(() => ({
-  idle: '待机', countdown: '倒计时', recording: '录制中',
+  idle: '待机', countdown: '倒计时', recording: '录制中', paused: '已暂停',
   stopping: '封装中', done: '已完成',
 })[state.value])
 
@@ -92,6 +92,14 @@ function reset() { resetRecording() }
                 </button>
               </template>
               <template v-else>
+                <button
+                  class="btn btn-ghost"
+                  @click="togglePause"
+                  :disabled="state === 'stopping' || state === 'countdown'"
+                >
+                  <AppIcon :name="state === 'paused' ? 'play' : 'pause'" :size="14" />
+                  {{ state === 'paused' ? '继续录制' : '暂停录制' }}
+                </button>
                 <button class="btn btn-danger" @click="stop" :disabled="state === 'stopping'">
                   <AppIcon name="stop" :size="14" /> {{ state === 'stopping' ? '封装中…' : '停止录制' }}
                 </button>
