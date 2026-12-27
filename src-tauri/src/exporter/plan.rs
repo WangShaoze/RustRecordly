@@ -13,14 +13,16 @@ pub(super) struct Canvas {
     pub(super) inner_height: i64,
     pub(super) fps: u32,
     pub(super) background: String,
+    pub(super) encoder: String,
     pub(super) is_gif: bool,
     pub(super) total: f64,
 }
 
 impl Canvas {
     fn new(settings: &ExportSettings, total: f64) -> Self {
-        let width = settings.width.max(320) as i64;
-        let height = settings.height.max(240) as i64;
+        // yuv420p 只接受偶数宽高，前端即使传奇数也要在这里兜底
+        let width = even(settings.width.max(320) as i64);
+        let height = even(settings.height.max(240) as i64);
         // 内边距按目标画面比例缩放，避免剩余画面区域偏离目标宽高比。
         let pad_x = if settings.padding > 0 {
             settings
@@ -47,6 +49,7 @@ impl Canvas {
             inner_height,
             fps: settings.fps.clamp(1, 120),
             background: safe_color(&settings.background),
+            encoder: settings.encoder.clone(),
             is_gif: settings.format.eq_ignore_ascii_case("gif"),
             total,
         }

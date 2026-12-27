@@ -1,10 +1,10 @@
 <script setup>
-import { ref, onMounted } from 'vue'
+import { ref, watch, onMounted } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import { theme as currentTheme } from '../stores/theme.js'
 import {
   fps as recordFps, cameraPipEnabled, cameraPipPosition, cameraPipShape, cameraPipScale,
-  CAMERA_POSITIONS,
+  CAMERA_POSITIONS, countdownSeconds, micOn,
 } from '../stores/tray.js'
 import { invoke } from '../api'
 
@@ -37,6 +37,9 @@ onMounted(async () => {
 
 // 持久化设置（本地 localStorage）
 const toggles = ref(loadJSON('recordly:toggles', { autosave: true, crashRecovery: true, countdown: true, hardwareAccel: true, mic: true }))
+
+// 自动保存开关需要立即生效（编辑器按 localStorage 的值决定是否定期保存）
+watch(toggles, (value) => localStorage.setItem('recordly:toggles', JSON.stringify(value)), { deep: true })
 
 const shortcuts = [
   { label: '播放 / 暂停', keys: 'Space' },
@@ -179,8 +182,8 @@ async function runDiag() {
                 <button class="switch" :class="{ on: toggles.autosave }" @click="toggles.autosave = !toggles.autosave"></button>
               </div>
               <div class="setting-row">
-                <div class="setting-info"><span class="setting-label">崩溃恢复</span><span class="setting-desc">异常退出后提示恢复项目</span></div>
-                <button class="switch" :class="{ on: toggles.crashRecovery }" @click="toggles.crashRecovery = !toggles.crashRecovery"></button>
+                <div class="setting-info"><span class="setting-label">崩溃恢复</span><span class="setting-desc">异常退出后恢复未保存工程（尚未实现）</span></div>
+                <span class="badge-na font-data">未支持</span>
               </div>
             </section>
           </template>
@@ -194,8 +197,8 @@ async function runDiag() {
                 <div class="path-input font-data selectable" :title="saveDir"><AppIcon name="folder" :size="14" /> <span class="ellipsis">{{ saveDir }}</span></div>
               </div>
               <div class="setting-row">
-                <div class="setting-info"><span class="setting-label">倒计时</span><span class="setting-desc">录制开始前倒数 3 秒</span></div>
-                <button class="switch" :class="{ on: toggles.countdown }" @click="toggles.countdown = !toggles.countdown"></button>
+                <div class="setting-info"><span class="setting-label">倒计时</span><span class="setting-desc">录制开始前倒数（关闭时立即开始）</span></div>
+                <button class="switch" :class="{ on: countdownSeconds > 0 }" @click="countdownSeconds = countdownSeconds > 0 ? 0 : 3"></button>
               </div>
               <div class="setting-row">
                 <div class="setting-info"><span class="setting-label">默认帧率</span><span class="setting-desc">新建录制使用的帧率</span></div>
@@ -273,11 +276,11 @@ async function runDiag() {
               <h2 class="section-title card-title">音频</h2>
               <div class="setting-row">
                 <div class="setting-info"><span class="setting-label">麦克风</span><span class="setting-desc">录制时采集系统默认麦克风（可单独开启）</span></div>
-                <button class="switch" :class="{ on: toggles.mic }" @click="toggles.mic = !toggles.mic"></button>
+                <button class="switch" :class="{ on: micOn }" @click="micOn = !micOn"></button>
               </div>
               <div class="setting-row">
-                <div class="setting-info"><span class="setting-label">系统音频</span><span class="setting-desc">当前采集后端暂不支持系统回环音频</span></div>
-                <span class="badge-na font-data">不支持</span>
+                <div class="setting-info"><span class="setting-label">系统音频</span><span class="setting-desc">在录制页或悬浮条选择回环设备（立体声混音等）</span></div>
+                <span class="badge-ok font-data">录制条配置</span>
               </div>
               <div class="setting-row">
                 <div class="setting-info"><span class="setting-label">片段音量</span><span class="setting-desc">在编辑器右侧属性面板逐片段调整（0–2×）</span></div>

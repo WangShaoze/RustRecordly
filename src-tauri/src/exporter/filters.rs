@@ -1,5 +1,5 @@
 use super::plan::{Canvas, ExportPlan};
-use super::{Clip, ExportSettings, MediaClip};
+use super::{BlurRegion, Clip, ExportSettings, MediaClip};
 use crate::media::probe_has_audio;
 use std::path::Path;
 
@@ -41,6 +41,7 @@ pub(super) fn build_base_graph(
         plan.inputs.background_image,
     );
     append_cameras(&mut graph, plan);
+    append_blur_regions(&mut graph, &plan.canvas, &settings.blur_regions);
     append_overlays(&mut graph, plan);
     graph
 }
@@ -326,6 +327,55 @@ fn append_cameras(graph: &mut FilterGraph, plan: &ExportPlan<'_>) {
         ));
         graph.composed = output;
         graph.needs_final_format = true;
+    }
+}
+
+/// 隐私遮挡：裁出区域，做模糊/像素化/纯色处理后按时间贴回原位置。
+/// 相比透明 PNG 灰块，这样会真正破坏区域内的像素信息。
+fn append_blur_regions(graph: &mut FilterGraph, canvas: &Canvas, regions: &[BlurRegion]) {
+    for (index, region) in regions.iter().enumerate() {
+        if region.end <= region.start {
+            continue;
+        }
+        let (x, y, w, h) = blur_rect(canvas, region);
+        graph.filters.push(format!(
+            "{}split=2[blpre{index}][blsrc{index}]",
+            graph.composed
+        ));
+        let effect = blur_effect(region);
+        graph.filters.push(format!(
+            "[blsrc{index}]crop={w}:{h}:{x}:{y},{effect}[blpatch{index}]"
+        ));
+        graph.filters.push(format!(
+            "[blpre{index}][blpatch{index}]overlay={x}:{y}:enable='between(t\\,{:.3}\\,{:.3})'[blur{index}]",
+            region.start, region.end
+        ));
+        graph.composed = format!("[blur{index}]");
+        graph.needs_final_format = true;
+    }
+}
+
+fn blur_rect(canvas: &Canvas, region: &BlurRegion) -> (i64, i64, i64, i64) {
+    let width = canvas.width;
+    let height = canvas.height;
+    let w = even((region.w.clamp(0.01, 1.0) * width as f64).round() as i64).clamp(8, width);
+    let h = even((region.h.clamp(0.01, 1.0) * height as f64).round() as i64).clamp(8, height);
+    let x = ((region.x.clamp(0.0, 1.0) * width as f64).round() as i64).clamp(0, width - w);
+    let y = ((region.y.clamp(0.0, 1.0) * height as f64).round() as i64).clamp(0, height - h);
+    (x, y, w, h)
+}
+
+fn blur_effect(region: &BlurRegion) -> String {
+    match region.style.as_str() {
+        "solid" => "drawbox=x=0:y=0:w=iw:h=ih:color=black@0.97:t=fill".to_owned(),
+        "pixelate" => {
+            let block = (region.strength.round() as i64).clamp(4, 48);
+            format!("pixelize=width={block}:height={block}")
+        }
+        _ => {
+            let radius = (region.strength.round() as u32).clamp(2, 40);
+            format!("boxblur=luma_radius={radius}:chroma_radius={radius}")
+        }
     }
 }
 

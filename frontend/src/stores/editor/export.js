@@ -1,6 +1,6 @@
 import { ref } from 'vue'
 import { invoke, listen, isTauri } from '../../api'
-import { prepareOverlays, zoomItemsForExport } from '../overlays'
+import { prepareOverlays, zoomItemsForExport, blurRegionsForExport } from '../overlays'
 import { cursorItemsForExport } from '../cursor'
 import {
   clips, mediaTracks, mediaClips, timelineDirty, mediaClipStart,
@@ -48,17 +48,23 @@ async function chooseExportOutput(cfg) {
   return { outputPath, isGif }
 }
 
+/** H.264 的 yuv420p 要求宽高为偶数，奇数会被编码器直接拒绝 */
+function evenDimension(value, fallback) {
+  const size = Math.max(2, Math.round(Number(value) || fallback))
+  return size % 2 === 0 ? size : size - 1
+}
+
 function resolveExportDimensions(cfg) {
   if (cfg.size && cfg.size.w && cfg.size.h) {
     return {
-      width: Math.max(2, Math.round(cfg.size.w)),
-      height: Math.max(2, Math.round(cfg.size.h)),
+      width: evenDimension(cfg.size.w, 1920),
+      height: evenDimension(cfg.size.h, 1080),
     }
   }
   if (cfg.advRes === 'custom') {
     return {
-      width: Math.max(2, Number(cfg.customW) || 1920),
-      height: Math.max(2, Number(cfg.customH) || 1080),
+      width: evenDimension(cfg.customW, 1920),
+      height: evenDimension(cfg.customH, 1080),
     }
   }
   if (cfg.resolutionId && RESOLUTIONS[cfg.resolutionId]) {
@@ -66,7 +72,10 @@ function resolveExportDimensions(cfg) {
     return { width: preset.w, height: preset.h }
   }
   const firstClip = clips.value[0]
-  return { width: firstClip.width || 1920, height: firstClip.height || 1080 }
+  return {
+    width: evenDimension(firstClip.width, 1920),
+    height: evenDimension(firstClip.height, 1080),
+  }
 }
 
 function beginExport() {
@@ -119,6 +128,7 @@ async function prepareExportPayload(cfg, dimensions, output) {
     settings: {
       width, height, fps,
       format: output.isGif ? 'gif' : 'mp4',
+      encoder: cfg.encoder || 'balanced',
       background: cfg.background || '#dbe7ff',
       padding: cfg.padding || 0,
       blur: cfg.blur || 0,
@@ -127,6 +137,7 @@ async function prepareExportPayload(cfg, dimensions, output) {
       corner_radius: cfg.cornerRadius || 0,
       background_image: cfg.backgroundImage || null,
       overlays, zooms,
+      blur_regions: blurRegionsForExport(),
       cursor: cursorItemsForExport(),
       media_clips,
       output_path: output.outputPath,

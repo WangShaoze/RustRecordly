@@ -23,6 +23,7 @@ import {
 import { cursorCfg } from '../stores/cursor.js'
 import { useEditorPlayback } from '../composables/editor/useEditorPlayback.js'
 import { useEditorScene } from '../composables/editor/useEditorScene.js'
+import { useEditorAutosave } from '../composables/editor/useEditorAutosave.js'
 import { useEditorInspector } from '../composables/editor/useEditorInspector.js'
 import { useEditorTimeline } from '../composables/editor/useEditorTimeline.js'
 import { useEditorAutoZoom } from '../composables/editor/useEditorAutoZoom.js'
@@ -64,6 +65,9 @@ scene.restore(currentProject.value?.scene)
 function saveProject() {
   return saveCurrentTimeline(scene.serialize())
 }
+
+// 设置页开启「自动保存」后，按固定间隔比较工程快照并落盘
+useEditorAutosave(saveProject, () => scene.serialize())
 
 const inspector = useEditorInspector({
   leftTab, timelineClips, currentTime, totalDuration, seekToTime,

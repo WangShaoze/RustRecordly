@@ -203,14 +203,11 @@ function drawAnnotation(ctx, ann, W, H, t, imageEl) {
   ctx.globalAlpha = Math.max(0, alpha)
   const x = ann.x * W, y = ann.y * H, w = ann.w * W, h = ann.h * H
   if (ann.type === 'blur') {
-    // 降级实现：半透明遮罩 + 斜纹示意遮挡（精确模糊需 backend boxblur 区域合成）
-    ctx.fillStyle = 'rgba(120,130,145,0.72)'
-    roundRect(ctx, x - w / 2, y - h / 2, w, h, 8)
-    ctx.fill()
-    ctx.strokeStyle = 'rgba(255,255,255,0.35)'
-    ctx.lineWidth = 2
-    ctx.stroke()
-  } else if (ann.type === 'text') {
+    // 真模糊由预览 DOM 的 backdrop-filter 与导出滤镜负责，Canvas 不再画灰块
+    ctx.restore()
+    return
+  }
+  if (ann.type === 'text') {
     const fs = ann.fontSize * (H / 1080)
     ctx.font = `700 ${fs}px "Microsoft YaHei", Arial, sans-serif`
     ctx.textAlign = 'center'
@@ -291,9 +288,10 @@ export async function prepareOverlays(W, H, fps) {
     }
   }
 
+  // 遮挡标注不进 PNG，改由后端的区域模糊/像素化滤镜处理，避免灰块泄密
   const items = [
     ...captions.value.map((c) => ({ kind: 'cap', data: c })),
-    ...annotations.value.map((a) => ({ kind: 'ann', data: a })),
+    ...annotations.value.filter((a) => a.type !== 'blur').map((a) => ({ kind: 'ann', data: a })),
   ]
   for (let i = 0; i < items.length; i++) {
     const { kind, data } = items[i]
@@ -305,6 +303,22 @@ export async function prepareOverlays(W, H, fps) {
     if (path) result.push({ path, start: data.start, end: data.end })
   }
   return result
+}
+
+/** 遮挡标注 → 后端区域模糊参数（坐标为全画幅归一化左上角） */
+export function blurRegionsForExport() {
+  return annotations.value
+    .filter((ann) => ann.type === 'blur' && ann.end > ann.start)
+    .map((ann) => ({
+      x: Math.max(0, ann.x - ann.w / 2),
+      y: Math.max(0, ann.y - ann.h / 2),
+      w: Math.min(1, ann.w),
+      h: Math.min(1, ann.h),
+      start: ann.start,
+      end: ann.end,
+      style: ann.maskStyle || 'blur',
+      strength: ann.blurStrength || 12,
+    }))
 }
 
 export function zoomItemsForExport() {

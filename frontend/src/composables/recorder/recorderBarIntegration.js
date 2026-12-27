@@ -2,7 +2,7 @@ import { ref, watch } from 'vue'
 import {
   trayMode, recState, elapsed, micOn, systemAudioOn, cameraOn,
   countdownSeconds, countdownValue, sourceLabel, startRecording, stopRecording,
-  cancelCountdown, addMark, openBarRequest,
+  cancelCountdown, addMark, openBarRequest, togglePause,
 } from '../../stores/tray.js'
 import { theme as appTheme } from '../../stores/theme.js'
 import { listen, invoke, emitTo } from '../../api'
@@ -37,6 +37,12 @@ function onGlobalKeydown(event) {
   if (event.ctrlKey && event.shiftKey && key === 'r') {
     event.preventDefault()
     toggleRecordingFromTray()
+    return
+  }
+  // 与设置页文案保持一致：Ctrl+Shift+M 暂停/继续当前录制
+  if (event.ctrlKey && event.shiftKey && key === 'm') {
+    event.preventDefault()
+    if (recState.value === 'recording' || recState.value === 'paused') void togglePause()
     return
   }
   if (trayMode.value && key === 'm') addMark()

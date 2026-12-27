@@ -4,23 +4,67 @@ import AppIcon from '../components/AppIcon.vue'
 import NewProjectDialog from '../components/NewProjectDialog.vue'
 import { recentProjects, createProject, openProject, refreshProjects } from '../stores/project.js'
 import { collections, collectionStats, totalAssetCount } from '../stores/assets.js'
+import { invoke } from '../api'
 
 const emit = defineEmits(['navigate', 'navigate-sub'])
 
 const showNewDialog = ref(false)
 
-onMounted(() => { void refreshProjects() })
-
 /** 首页最多展示的项目数，其余通过「查看全部」进入打开页 */
 const HOME_PROJECT_LIMIT = 6
 const visibleProjects = computed(() => recentProjects.value.slice(0, HOME_PROJECT_LIMIT))
 
-const envItems = [
-  { label: 'FFmpeg', detail: 'v7.0.2 · h264_nvenc 可用', ok: true },
-  { label: 'FFprobe', detail: 'v7.0.2 · 已就绪', ok: true },
-  { label: '屏幕采集权限', detail: 'Windows Graphics Capture', ok: true },
-  { label: '音频设备', detail: '麦克风 × 1 · 系统回环可用', ok: true },
-]
+/** 环境检测必须是真实探测结果：FFmpeg 状态与 dshow 设备枚举都来自后端 */
+const envItems = ref([
+  { label: 'FFmpeg', detail: '检测中…', ok: false },
+  { label: '屏幕采集', detail: '检测中…', ok: false },
+  { label: '麦克风', detail: '检测中…', ok: false },
+  { label: '摄像头', detail: '检测中…', ok: false },
+])
+const envLoading = ref(false)
+const envReady = computed(() => envItems.value.every((item) => item.ok))
+
+async function refreshEnvironment() {
+  envLoading.value = true
+  try {
+    const [ffmpeg, devices] = await Promise.all([
+      invoke('ffmpeg_status').catch(() => null),
+      invoke('list_audio_devices').catch(() => null),
+    ])
+    const ffmpegFound = !!ffmpeg?.found
+    const microphones = devices?.microphones?.length || 0
+    const cameras = devices?.cameras?.length || 0
+    envItems.value = [
+      {
+        label: 'FFmpeg',
+        detail: ffmpegFound ? `${ffmpeg.version || '已就绪'} · libx264` : '未找到 ffmpeg.exe',
+        ok: ffmpegFound,
+      },
+      {
+        label: '屏幕采集',
+        detail: 'DDAGrab · DXGI 桌面复制',
+        ok: ffmpegFound,
+      },
+      {
+        label: '麦克风',
+        detail: microphones ? `${microphones} 个输入设备` : '未检测到输入设备',
+        ok: microphones > 0,
+      },
+      {
+        label: '摄像头',
+        detail: cameras ? `${cameras} 个摄像头` : '未检测到摄像头',
+        ok: cameras > 0,
+      },
+    ]
+  } finally {
+    envLoading.value = false
+  }
+}
+
+onMounted(() => {
+  void refreshProjects()
+  void refreshEnvironment()
+})
 
 const steps = [
   { no: '01', icon: 'record', label: '录制屏幕', desc: '全屏 / 窗口 / 区域' },
@@ -142,7 +186,9 @@ function goOpen(sub = 'project') {
               <h2 class="section-title">环境检测</h2>
               <span class="panel-sub font-data">ENVIRONMENT</span>
             </div>
-            <button class="link-btn">重新检测</button>
+            <button class="link-btn" :disabled="envLoading" @click="refreshEnvironment">
+              {{ envLoading ? '检测中…' : '重新检测' }}
+            </button>
           </div>
           <div class="env-list">
             <div v-for="e in envItems" :key="e.label" class="env-item">
@@ -154,8 +200,9 @@ function goOpen(sub = 'project') {
               <span class="env-state" :class="{ ok: e.ok }">{{ e.ok ? 'OK' : 'MISS' }}</span>
             </div>
           </div>
-          <div class="env-foot">
-            <AppIcon name="check" :size="14" /> 所有核心能力就绪，可以开始创作
+          <div class="env-foot" :class="{ warn: !envReady }">
+            <AppIcon :name="envReady ? 'check' : 'warn'" :size="14" />
+            {{ envReady ? '所有核心能力就绪，可以开始创作' : '部分能力不可用，请检查 FFmpeg 与设备连接' }}
           </div>
         </section>
 
@@ -354,6 +401,11 @@ function goOpen(sub = 'project') {
   border-radius: var(--radius-md); font-size: 11px;
   background: color-mix(in srgb, var(--color-success) 10%, transparent);
   color: var(--color-success); border: 1px solid color-mix(in srgb, var(--color-success) 25%, transparent);
+}
+.env-foot.warn {
+  background: color-mix(in srgb, var(--color-warning, #d98324) 10%, transparent);
+  color: var(--color-warning, #d98324);
+  border-color: color-mix(in srgb, var(--color-warning, #d98324) 25%, transparent);
 }
 
 /* 素材库入口 */

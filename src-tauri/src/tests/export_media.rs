@@ -3,9 +3,60 @@ use super::support::{
     test_dir,
 };
 use crate::cursor::ZoomItem;
-use crate::exporter::{run_export_inner, ExportSettings, MediaClip};
+use crate::exporter::{run_export_inner, BlurRegion, ExportSettings, MediaClip};
 use crate::find_ffmpeg;
 use std::path::{Path, PathBuf};
+
+/// 隐私遮挡必须真正破坏区域像素，而不是叠加半透明色块
+#[test]
+fn export_blur_region_darkens_pixels() {
+    let ffmpeg = find_ffmpeg();
+    if !ffmpeg.is_file() {
+        return;
+    }
+    let dir = test_dir("rl-blur-region");
+    let screen = dir.join("screen.mp4");
+    generate_lavfi(
+        &ffmpeg,
+        &screen,
+        "color=c=blue:s=640x360:d=2:r=15",
+        Some("yuv420p"),
+    );
+    let output = dir.join("blurred.mp4");
+    let mut settings = export_settings(&output, 15);
+    settings.blur_regions = vec![BlurRegion {
+        x: 0.25,
+        y: 0.25,
+        w: 0.5,
+        h: 0.5,
+        start: 0.0,
+        end: 2.0,
+        style: "solid".into(),
+        strength: 12.0,
+    }];
+    let clips = vec![screen_clip("screen", "screen", &screen, 2.0)];
+    run_export_inner(&ffmpeg, &clips, &settings, &|_| {}).expect("遮挡区域导出失败");
+
+    let frame = decode_rgb_frame(&ffmpeg, &output, "1.0");
+    let (width, height) = (640usize, 360usize);
+    let center = ((height / 2) * width + width / 2) * 3;
+    let outside = ((height / 4) * width + width / 8) * 3;
+    assert!(
+        frame[center..center + 3]
+            .iter()
+            .map(|v| *v as u32)
+            .sum::<u32>()
+            < 120,
+        "遮挡区域没有被真正变暗：{:?}",
+        &frame[center..center + 3]
+    );
+    assert!(
+        frame[outside + 2] > 120,
+        "遮挡区域以外不应被影响：{:?}",
+        &frame[outside..outside + 3]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
 
 struct CameraFixture {
     dir: PathBuf,

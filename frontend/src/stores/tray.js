@@ -144,7 +144,7 @@ async function enterRecording() {
   try {
     path = await invoke('start_recording', {
       params: {
-        fps: fps.value,
+        fps: Number(fps.value) || 30,
         regionEnabled: false,
         region: null,
         mic: micOn.value,

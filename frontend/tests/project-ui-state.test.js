@@ -108,6 +108,7 @@ async function loadHomeView() {
     recentProjects: projectStore.recentProjects, createProject() {},
     openProject: (...args) => projectStore.openProject(...args), refreshProjects: async () => {},
     collections: Vue.ref([]), collectionStats: Vue.ref([]), totalAssetCount: Vue.ref(0),
+    invoke: async () => null,
   })
   return { ...exported, projectStore, messages }
 }

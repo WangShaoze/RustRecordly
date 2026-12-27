@@ -5,8 +5,8 @@ import { clips } from '../../stores/editor.js'
 const props = defineProps({ controller: { type: Object, required: true } })
 const {
   showPublish, fmt, advanced, resolution, fps, advRes, customW, customH, encoder,
-  pubError, shareLink, copied, visibleResolutions, publishSummary, exportState,
-  exportProgress, exportedPath, toggleAdvanced, startExport, createShareLink, copyShareLink,
+  pubError, visibleResolutions, publishSummary, exportState,
+  exportProgress, exportedPath, toggleAdvanced, startExport, revealExport,
 } = props.controller
 </script>
 
@@ -91,13 +91,11 @@ const {
             <span class="pd-label">已保存</span>
             <span class="pd-path font-data">{{ exportedPath }}</span>
           </span>
-          <button v-if="!shareLink" class="pd-share" @click="createShareLink">分享</button>
+          <button class="pd-share" @click="revealExport">打开位置</button>
         </div>
-        <button v-if="shareLink" class="pub-share-link" @click="copyShareLink">
-          <AppIcon name="link" :size="13" />
-          <span class="font-data ellipsis">{{ shareLink }}</span>
-          <em>{{ copied ? '已复制' : '复制' }}</em>
-        </button>
+        <div v-if="exportedPath && exportState === 'done'" class="pub-note">
+          本产品不提供云分享，导出文件可直接用系统方式发送
+        </div>
       </div>
     </div>
   </transition>
@@ -145,8 +143,4 @@ const {
 .pd-path { font-size: 9px; color: var(--text-muted); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .pd-share { flex: 0 0 auto; padding: 4px 10px; border-radius: 5px; font-size: 10px; font-weight: 600; color: var(--color-selected); background: var(--surface-panel); border: 1px solid var(--color-indicator); transition: all var(--transition); }
 .pd-share:hover { background: var(--color-selected); color: #fff; border-color: var(--color-selected); }
-.pub-share-link { display: flex; align-items: center; gap: 6px; margin-top: 8px; width: 100%; text-align: left; padding: 7px 9px; border-radius: 6px; font-size: 10px; background: color-mix(in srgb, var(--color-success) 12%, transparent); color: var(--color-success); border: 1px solid transparent; transition: all var(--transition); }
-.pub-share-link:hover { border-color: color-mix(in srgb, var(--color-success) 35%, transparent); }
-.pub-share-link .font-data { flex: 1; font-size: 9px; color: var(--text-base); }
-.pub-share-link em { font-style: normal; font-size: 9px; opacity: .8; flex: 0 0 auto; }
 </style>

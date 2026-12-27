@@ -168,6 +168,15 @@ function setCameraScale(clip, value) {
           <div class="prop"><label>高度</label><input class="input font-data" type="number" step="0.02" min="0.02" max="1" v-model.number="selectedOverlay.h" /></div>
           <div class="prop" v-if="selectedOverlay.type !== 'image' && selectedOverlay.type !== 'blur'"><label>颜色</label><input class="input color-input" type="color" v-model="selectedOverlay.color" /></div>
           <div class="prop" v-if="selectedOverlay.type === 'text'"><label>字号</label><input class="input font-data" type="number" min="12" max="120" v-model.number="selectedOverlay.fontSize" /></div>
+          <div class="prop" v-if="selectedOverlay.type === 'blur'"><label>遮挡方式</label>
+            <select class="input font-data" v-model="selectedOverlay.maskStyle">
+              <option value="blur">模糊</option><option value="pixelate">像素化</option><option value="solid">纯色</option>
+            </select>
+          </div>
+          <div class="prop" v-if="selectedOverlay.type === 'blur'">
+            <label>强度 {{ Number(selectedOverlay.blurStrength) || 12 }}</label>
+            <input class="input" type="range" min="4" max="40" step="4" v-model.number="selectedOverlay.blurStrength" />
+          </div>
         </div>
       </div>
       <div class="inspector-section"><button class="mini-action" @click="removeOverlay(selectedOverlay.id)">删除标注</button></div>

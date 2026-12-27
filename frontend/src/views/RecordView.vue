@@ -19,7 +19,7 @@ const showCollectionPicker = ref(false)
 const targetCollection = computed(() => collections.value.find((c) => c.id === targetCollectionId.value) || null)
 
 const sources = [
-  { id: 'screen', icon: 'desktop', label: '全屏录制', desc: '主显示器 · Windows Graphics Capture', enabled: true },
+  { id: 'screen', icon: 'desktop', label: '全屏录制', desc: '主显示器 · DDAGrab（DXGI 桌面复制）', enabled: true },
   { id: 'window', icon: 'window', label: '窗口录制', desc: '即将支持', enabled: false },
   { id: 'region', icon: 'crop', label: '区域录制', desc: '即将支持', enabled: false },
 ]
@@ -170,7 +170,7 @@ function reset() { resetRecording() }
             <div class="field">
               <label>帧率</label>
               <div class="seg">
-                <button v-for="f in ['30', '60', '120']" :key="f" :class="{ active: fps === f }" @click="fps = f" class="font-data">{{ f }}</button>
+                <button v-for="f in [30, 60, 120]" :key="f" :class="{ active: fps === f }" @click="fps = f" class="font-data">{{ f }}</button>
               </div>
             </div>
             <div class="field">

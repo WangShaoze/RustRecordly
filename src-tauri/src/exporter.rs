@@ -84,6 +84,29 @@ pub(crate) struct OverlayItem {
     blur_region: Option<Vec<f64>>, // [x, y, w, h] 相对 0-1；有值则对该区域做局部模糊
 }
 
+/// 隐私遮挡区域：坐标为全画幅归一化左上角，导出时对区域做真实模糊/像素化/纯色覆盖
+#[derive(Serialize, Clone, serde::Deserialize)]
+pub(crate) struct BlurRegion {
+    pub(crate) x: f64,
+    pub(crate) y: f64,
+    pub(crate) w: f64,
+    pub(crate) h: f64,
+    pub(crate) start: f64,
+    pub(crate) end: f64,
+    #[serde(default = "default_mask_style")]
+    pub(crate) style: String,
+    #[serde(default = "default_blur_strength")]
+    pub(crate) strength: f64,
+}
+
+fn default_mask_style() -> String {
+    "blur".to_owned()
+}
+
+fn default_blur_strength() -> f64 {
+    12.0
+}
+
 impl Clip {
     fn selected_duration(&self) -> f64 {
         (self.trim_end - self.trim_start).max(0.0)
@@ -94,12 +117,28 @@ impl Clip {
     }
 }
 
+pub(crate) fn default_encoder() -> String {
+    "balanced".to_owned()
+}
+
+/// 把界面上的编码档位映射到真实的 x264 参数，避免“三档无效”的假选项
+pub(crate) fn encoding_profile(encoder: &str) -> (&'static str, u32) {
+    match encoder {
+        "fast" => ("veryfast", 23),
+        "quality" => ("slow", 17),
+        _ => ("medium", 20),
+    }
+}
+
 #[derive(Serialize, Clone, serde::Deserialize)]
 pub(crate) struct ExportSettings {
     pub(crate) width: u32,
     pub(crate) height: u32,
     pub(crate) fps: u32,
     pub(crate) format: String,
+    /// 导出编码档位：fast / balanced / quality；旧工程缺省按 balanced 处理
+    #[serde(default = "default_encoder")]
+    pub(crate) encoder: String,
     pub(crate) background: String,
     pub(crate) padding: u32,
     pub(crate) blur: u32,
@@ -113,6 +152,8 @@ pub(crate) struct ExportSettings {
     pub(crate) zooms: Vec<crate::cursor::ZoomItem>,
     #[serde(default)]
     pub(crate) background_image: Option<String>,
+    #[serde(default)]
+    pub(crate) blur_regions: Vec<BlurRegion>,
     #[serde(default)]
     pub(crate) cursor: Option<crate::cursor::CursorRenderConfig>,
     /// None 兼容旧项目；Some 表示屏幕原声已拆到独立音频轨，避免重复混音。

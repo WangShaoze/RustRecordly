@@ -1,4 +1,5 @@
 import { ref, computed } from 'vue'
+import { invoke } from '../../api'
 import { currentProject, saveCurrentTimeline } from '../../stores/project.js'
 import {
   clips, startExport as backendStartExport, exportState, exportProgress, exportedPath,
@@ -48,46 +49,14 @@ function usePublishSettings() {
   }
 }
 
-function fallbackCopy(text) {
-  const textarea = document.createElement('textarea')
-  textarea.value = text
-  textarea.setAttribute('readonly', '')
-  textarea.style.position = 'fixed'
-  textarea.style.top = '-1000px'
-  textarea.style.opacity = '0'
-  document.body.appendChild(textarea)
-  textarea.select()
-  textarea.setSelectionRange(0, text.length)
-  let ok = false
-  try { ok = document.execCommand('copy') } catch { ok = false }
-  document.body.removeChild(textarea)
-  return ok
-}
-
-function useShareLink() {
-  const shareLink = ref('')
-  const copied = ref(false)
-
-  function createShareLink() {
-    shareLink.value = 'https://record.ly/s/' + Math.random().toString(36).slice(2, 8)
-    copied.value = false
-  }
-  async function copyShareLink() {
-    const text = shareLink.value
-    let ok = false
-    try {
-      if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); ok = true }
-    } catch { /* 非安全上下文走兜底 */ }
-    if (!ok) ok = fallbackCopy(text)
-    if (ok) { copied.value = true; setTimeout(() => { copied.value = false }, 2000) }
-  }
-
-  return { shareLink, copied, createShareLink, copyShareLink }
-}
-
 export function useEditorPublishing(scene) {
   const settings = usePublishSettings()
-  const sharing = useShareLink()
+
+  /** 导出完成后在资源管理器中定位文件；本产品不提供云分享 */
+  async function revealExport() {
+    if (!exportedPath.value) return
+    await invoke('reveal_path', { path: exportedPath.value }).catch(() => {})
+  }
 
   async function startExport() {
     if (exportState.value === 'running') return
@@ -97,6 +66,7 @@ export function useEditorPublishing(scene) {
       fmt: settings.fmt.value,
       resolutionId: settings.advRes.value === 'custom' ? '' : settings.resolution.value,
       fps: settings.fps.value,
+      encoder: settings.fmt.value === 'GIF' ? 'balanced' : settings.encoder.value,
       advRes: settings.advRes.value,
       customW: settings.customW.value,
       customH: settings.customH.value,
@@ -112,6 +82,6 @@ export function useEditorPublishing(scene) {
   }
 
   return {
-    ...settings, ...sharing, exportState, exportProgress, exportedPath, startExport,
+    ...settings, exportState, exportProgress, exportedPath, startExport, revealExport,
   }
 }

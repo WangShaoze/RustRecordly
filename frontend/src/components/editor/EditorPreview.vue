@@ -2,10 +2,11 @@
 import { computed, ref, onBeforeUnmount } from 'vue'
 import AppIcon from '../AppIcon.vue'
 import { totalDurationLabel } from '../../stores/editor.js'
+import { annotations, selectedOverlayId } from '../../stores/overlays.js'
 
 const props = defineProps({ controller: { type: Object, required: true } })
 const {
-  previewScale, previewCanvas, videoEl, cursorCanvas, playing, previewSrc,
+  previewScale, previewCanvas, videoEl, cursorCanvas, playing, previewSrc, currentTime,
   timeDisplay, canvasW, canvasH, sceneBackdropStyle, sceneScreenStyle,
   zoomPreviewStyle, onLoadedMetadata, togglePlay, onVideoPlay, onVideoPause,
   onVideoEnd, onVideoTime, seekToTime, seekBy, toggleFullscreen,
@@ -93,6 +94,25 @@ function cameraStyle(clip) {
 // 全屏且控制条已自动隐藏时，画面区域一起隐藏鼠标指针
 const uiIdle = computed(() => previewFullscreen.value && !controlsVisible.value)
 
+/** 当前时间点生效的遮挡标注：用 backdrop-filter 真正模糊底层画面 */
+const visibleBlurAnnotations = computed(() => annotations.value.filter((ann) => (
+  ann.type === 'blur' && currentTime.value >= ann.start && currentTime.value <= ann.end
+)))
+
+function blurMaskStyle(ann) {
+  const strength = Number(ann.blurStrength) || 12
+  const style = {
+    left: `${(ann.x - ann.w / 2) * 100}%`,
+    top: `${(ann.y - ann.h / 2) * 100}%`,
+    width: `${ann.w * 100}%`,
+    height: `${ann.h * 100}%`,
+  }
+  if (ann.maskStyle === 'solid') style.background = 'rgba(12, 16, 24, 0.97)'
+  else if (ann.maskStyle === 'pixelate') style.backdropFilter = `blur(${strength * 0.6}px) contrast(1.6)`
+  else style.backdropFilter = `blur(${strength}px)`
+  return style
+}
+
 // 双击控制条空白处退出预览（点到按钮时不触发，避免和单击操作冲突）
 function onControlsDblClick(event) {
   if (!previewFullscreen.value) return
@@ -145,6 +165,13 @@ onBeforeUnmount(() => clearTimeout(stageClickTimer))
               <canvas v-if="previewSrc" ref="cursorCanvas" class="cursor-overlay-canvas" :width="canvasW" :height="canvasH"></canvas>
             </div>
           </div>
+          <div
+            v-for="ann in visibleBlurAnnotations"
+            :key="ann.id"
+            class="blur-mask"
+            :class="{ selected: selectedOverlayId === ann.id }"
+            :style="blurMaskStyle(ann)"
+          ></div>
           <canvas v-if="previewSrc" ref="previewCanvas" class="video-overlay-canvas" width="1280" height="720"></canvas>
           <button v-if="!previewFullscreen" class="scene-fs" title="全屏预览" @click.stop="toggleFullscreen"><AppIcon name="monitor" :size="14" /></button>
         </div>
@@ -183,7 +210,10 @@ onBeforeUnmount(() => clearTimeout(stageClickTimer))
 .canvas-video { position: relative; aspect-ratio: 16/9; background: #0e1524; border-radius: 0; overflow: hidden; box-shadow: 0 12px 40px rgba(0,0,0,.35); }
 .video-scene { position: absolute; inset: 0; background: linear-gradient(140deg,#182544,#0e1524); display: flex; align-items: center; justify-content: center; }
 .video-real { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; background: #0e1524; }
-.video-overlay-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; }
+.video-overlay-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 7; }
+/* 真隐私遮挡：模糊/纯色覆盖底层画面，而不是半透明灰块 */
+.blur-mask { position: absolute; z-index: 2; border-radius: 8px; pointer-events: none; }
+.blur-mask.selected { outline: 2px solid var(--color-primary, #4a7fd4); outline-offset: 2px; }
 .video-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: #8494b0; font-size: 12px; }
 .scene-screen { position: absolute; overflow: hidden; background: linear-gradient(180deg, #eef1f6, #dde3ec); }
 .scene-fs { position: absolute; top: 8px; right: 8px; z-index: 12; width: 26px; height: 26px; border-radius: 6px; background: rgba(10,16,28,.42); color: #fff; display: grid; place-items: center; opacity: .85; transition: opacity var(--transition), background var(--transition); }

@@ -26,7 +26,7 @@ pub(super) fn configure_output(command: &mut Command, plan: &ExportPlan<'_>, gra
     if plan.canvas.is_gif {
         command.arg("-loop").arg("0");
     } else {
-        append_mp4_output(command, &graph.audio_label);
+        append_mp4_output(command, &graph.audio_label, &plan.canvas.encoder);
     }
     command
         .arg("-progress")
@@ -38,16 +38,17 @@ pub(super) fn configure_output(command: &mut Command, plan: &ExportPlan<'_>, gra
     no_window(command);
 }
 
-fn append_mp4_output(command: &mut Command, audio_label: &str) {
+fn append_mp4_output(command: &mut Command, audio_label: &str, encoder: &str) {
+    let (preset, crf) = super::encoding_profile(encoder);
     command
         .arg("-map")
         .arg(audio_label)
         .arg("-c:v")
         .arg("libx264")
         .arg("-preset")
-        .arg("veryfast")
+        .arg(preset)
         .arg("-crf")
-        .arg("20")
+        .arg(crf.to_string())
         .arg("-pix_fmt")
         .arg("yuv420p")
         .arg("-c:a")

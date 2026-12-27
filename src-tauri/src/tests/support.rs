@@ -38,6 +38,7 @@ pub(super) fn export_settings(output: &Path, fps: u32) -> ExportSettings {
         height: 360,
         fps,
         format: "mp4".into(),
+        encoder: "balanced".into(),
         background: "#dbe7ff".into(),
         padding: 0,
         blur: 0,
@@ -48,6 +49,7 @@ pub(super) fn export_settings(output: &Path, fps: u32) -> ExportSettings {
         overlays: Vec::new(),
         zooms: Vec::new(),
         background_image: None,
+        blur_regions: Vec::new(),
         cursor: None,
         media_clips: None,
     }
