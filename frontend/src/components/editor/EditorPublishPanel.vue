@@ -133,8 +133,9 @@ const {
 .pub-export svg { flex: 0 0 auto; display: block; margin-top: 1px; }
 .pub-export:hover:not(.running) { background: var(--color-selected); }
 .pub-export.running { cursor: progress; }
-.pub-progress-track { flex: 1; height: 6px; margin: 0 12px; border-radius: 999px; background: rgba(255,255,255,.28); overflow: hidden; }
-.pub-progress { height: 100%; border-radius: 999px; background: #fff; transition: width 120ms linear; }
+.pub-progress-track { display: block; flex: 1; height: 6px; margin: 0 12px; border-radius: 999px; background: rgba(255,255,255,.28); overflow: hidden; }
+/* span 默认是行内元素，不设 display:block 时 width 百分比完全不生效，进度条看起来不会走 */
+.pub-progress { display: block; height: 100%; border-radius: 999px; background: #fff; transition: width 120ms linear; }
 .pub-progress-text { font-size: 11px; margin-right: 12px; color: #fff; flex: 0 0 auto; }
 .pub-cancel { margin-top: 8px; width: 100%; height: 30px; border-radius: var(--radius-sm); font-size: 11px; color: var(--color-danger); background: color-mix(in srgb, var(--color-danger) 8%, transparent); border: 1px solid color-mix(in srgb, var(--color-danger) 28%, transparent); transition: all var(--transition); }
 .pub-cancel:hover { background: var(--color-danger); color: #fff; border-color: var(--color-danger); }

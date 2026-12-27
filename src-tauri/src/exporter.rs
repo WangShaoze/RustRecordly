@@ -145,9 +145,10 @@ pub(crate) fn default_encoder() -> String {
 /// 把界面上的编码档位映射到真实的 x264 参数，避免“三档无效”的假选项
 pub(crate) fn encoding_profile(encoder: &str) -> (&'static str, u32) {
     match encoder {
-        "fast" => ("veryfast", 23),
-        "quality" => ("slow", 17),
-        _ => ("medium", 20),
+        // 优先保证导出速度：软件编码器在 1080p 上 ultrafast 比 medium 快约 8-10 倍
+        "fast" => ("ultrafast", 23),
+        "quality" => ("medium", 18),
+        _ => ("veryfast", 21),
     }
 }
 

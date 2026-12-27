@@ -70,19 +70,33 @@ pub(super) struct InputPlan<'a> {
     pub(super) media: Vec<IndexedMedia<'a>>,
     pub(super) overlays: Vec<IndexedOverlay<'a>>,
     pub(super) background_image: Option<usize>,
+    pub(super) round_mask: Option<usize>,
     pub(super) next_input: usize,
 }
 
 impl<'a> InputPlan<'a> {
-    fn new(clips: &[Clip], settings: &'a ExportSettings, is_gif: bool) -> Self {
+    fn new(
+        clips: &[Clip],
+        settings: &'a ExportSettings,
+        is_gif: bool,
+        has_round_mask: bool,
+    ) -> Self {
         let mut next_input = clips.len();
         let media = collect_media(settings, is_gif, &mut next_input);
         let overlays = collect_overlays(settings, &mut next_input);
         let background_image = collect_background_image(settings, &mut next_input);
+        let round_mask = if has_round_mask {
+            let input = next_input;
+            next_input += 1;
+            Some(input)
+        } else {
+            None
+        };
         Self {
             media,
             overlays,
             background_image,
+            round_mask,
             next_input,
         }
     }
@@ -92,6 +106,8 @@ pub(super) struct ExportPlan<'a> {
     pub(super) output: PathBuf,
     /// 先写临时文件，成功后再原子替换，避免中断留下无法播放的半成品
     pub(super) output_temp: PathBuf,
+    /// 预渲染的静态圆角遮罩 PNG（避免每帧执行 geq）
+    pub(super) round_mask: Option<PathBuf>,
     pub(super) canvas: Canvas,
     pub(super) inputs: InputPlan<'a>,
     pub(super) has_audio: Vec<bool>,
@@ -119,17 +135,63 @@ pub(super) fn prepare_export<'a>(
         .iter()
         .map(|clip| probe_has_audio(ffmpeg, Path::new(&clip.path)))
         .collect();
-    let inputs = InputPlan::new(clips, settings, canvas.is_gif);
+    let round_mask = prepare_round_mask(ffmpeg, &canvas, settings.corner_radius);
+    let inputs = InputPlan::new(clips, settings, canvas.is_gif, round_mask.is_some());
     let zooms = crate::cursor::normalize_zooms(&settings.zooms);
     let output_temp = temp_output_path(&output);
     Ok(ExportPlan {
         output,
         output_temp,
+        round_mask,
         canvas,
         inputs,
         has_audio,
         zooms,
     })
+}
+
+/// 圆角遮罩与画面内容无关，按尺寸缓存生成一次即可反复使用
+fn prepare_round_mask(ffmpeg: &Path, canvas: &Canvas, corner_radius: u32) -> Option<PathBuf> {
+    if corner_radius == 0 {
+        return None;
+    }
+    let radius = corner_radius
+        .min((canvas.inner_width / 2) as u32)
+        .min((canvas.inner_height / 2) as u32)
+        .max(1) as i64;
+    let dir = crate::paths::cache_dir();
+    let path = dir.join(format!(
+        "round-mask-{}x{}-{radius}.png",
+        canvas.inner_width, canvas.inner_height
+    ));
+    if path.is_file() {
+        return Some(path);
+    }
+    let alpha = super::filters::rounded_alpha(canvas.inner_width, canvas.inner_height, radius);
+    let mut command = Command::new(ffmpeg);
+    command
+        .arg("-y")
+        .arg("-hide_banner")
+        .arg("-loglevel")
+        .arg("error")
+        .arg("-f")
+        .arg("lavfi")
+        .arg("-i")
+        .arg(format!(
+            "color=c=white:s={}x{}:d=1",
+            canvas.inner_width, canvas.inner_height
+        ))
+        .arg("-vf")
+        .arg(format!("format=rgba,geq=r=255:g=255:b=255:a='{alpha}'"))
+        .arg("-frames:v")
+        .arg("1")
+        .arg(&path);
+    crate::process::no_window(&mut command);
+    let ok = command
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false);
+    (ok && path.is_file()).then_some(path)
 }
 
 fn temp_output_path(output: &Path) -> PathBuf {
@@ -244,6 +306,15 @@ pub(super) fn append_inputs(
         if let Some(image) = settings.background_image.as_ref() {
             command.arg("-loop").arg("1").arg("-i").arg(image);
         }
+    }
+    if let Some(mask) = plan.round_mask.as_ref() {
+        command
+            .arg("-loop")
+            .arg("1")
+            .arg("-framerate")
+            .arg(plan.canvas.fps.to_string())
+            .arg("-i")
+            .arg(mask);
     }
 }
 

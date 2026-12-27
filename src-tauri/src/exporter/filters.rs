@@ -32,7 +32,12 @@ pub(super) fn build_base_graph(
     let audio_labels = push_screen_audio_filters(&mut graph, plan, clips, settings);
     connect_screen_tracks(&mut graph, clips.len(), audio_labels);
     mix_independent_audio(ffmpeg, &mut graph, plan, settings);
-    append_rounding(&mut graph, &plan.canvas, settings.corner_radius);
+    append_rounding(
+        &mut graph,
+        &plan.canvas,
+        settings.corner_radius,
+        plan.inputs.round_mask,
+    );
     append_zooms(&mut graph, plan);
     append_background(
         &mut graph,
@@ -53,7 +58,7 @@ fn push_clip_video_filters(graph: &mut FilterGraph, canvas: &Canvas, clips: &[Cl
     for (index, clip) in clips.iter().enumerate() {
         let speed = clip.speed.clamp(0.1, 16.0);
         graph.filters.push(format!(
-            "[{index}:v]fps={fps},format=rgba,scale={width}:{height}:force_original_aspect_ratio=decrease:flags=lanczos,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:0x00000000,setsar=1,setpts=(PTS-STARTPTS)/{speed}[v{index}]"
+            "[{index}:v]fps={fps},format=rgba,scale={width}:{height}:force_original_aspect_ratio=decrease:flags=bicubic,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2:0x00000000,setsar=1,setpts=(PTS-STARTPTS)/{speed}[v{index}]"
         ));
     }
 }
@@ -145,28 +150,47 @@ fn mix_independent_audio(
     }
 }
 
-fn append_rounding(graph: &mut FilterGraph, canvas: &Canvas, corner_radius: u32) {
+fn append_rounding(
+    graph: &mut FilterGraph,
+    canvas: &Canvas,
+    corner_radius: u32,
+    mask_input: Option<usize>,
+) {
     if corner_radius == 0 {
         return;
     }
-    let width = canvas.inner_width;
-    let height = canvas.inner_height;
-    let radius = corner_radius
-        .min((width / 2) as u32)
-        .min((height / 2) as u32)
-        .max(1) as i64;
-    let alpha = format!(
-        "255*if(lt(X,{radius})*lt(Y,{radius}),lte(hypot(X-{radius},Y-{radius}),{radius}),if(gt(X,{width}-{radius})*lt(Y,{radius}),lte(hypot(X-({width}-{radius}),Y-{radius}),{radius}),if(lt(X,{radius})*gt(Y,{height}-{radius}),lte(hypot(X-{radius},Y-({height}-{radius})),{radius}),if(gt(X,{width}-{radius})*gt(Y,{height}-{radius}),lte(hypot(X-({width}-{radius}),Y-({height}-{radius})),{radius}),255))))"
-    );
-    let expression = format!("r=255:g=255:b=255:a='{alpha}'");
-    graph.filters.push(format!(
-        "color=c=white:s={width}x{height}:r={}:d={:.3},format=rgba,geq={expression}[mask]",
-        canvas.fps, canvas.total
-    ));
+    if let Some(input) = mask_input {
+        // 圆角遮罩是静态图，预先渲染一次后循环复用，避免每帧执行数百万次 geq
+        graph.filters.push(format!("[{input}:v]format=rgba[mask]"));
+    } else {
+        let width = canvas.inner_width;
+        let height = canvas.inner_height;
+        let radius = corner_radius
+            .min((width / 2) as u32)
+            .min((height / 2) as u32)
+            .max(1) as i64;
+        graph.filters.push(format!(
+            "color=c=white:s={width}x{height}:r={}:d={:.3},format=rgba,geq=r=255:g=255:b=255:a='{}'[mask]",
+            canvas.fps,
+            canvas.total,
+            rounded_alpha(width, height, radius)
+        ));
+    }
     graph
         .filters
         .push(format!("{}[mask]alphamerge[rounded]", graph.composed));
     graph.composed = "[rounded]".to_owned();
+}
+
+/// 圆角 alpha 表达式：用平方距离代替 hypot，预渲染遮罩时也能更快
+pub(super) fn rounded_alpha(width: i64, height: i64, radius: i64) -> String {
+    let r2 = radius * radius;
+    format!(
+        "255*if(lt(X,{radius})*lt(Y,{radius}),lte((X-{radius})*(X-{radius})+(Y-{radius})*(Y-{radius}),{r2}),\
+if(gt(X,{width}-{radius})*lt(Y,{radius}),lte((X-({width}-{radius}))*(X-({width}-{radius}))+(Y-{radius})*(Y-{radius}),{r2}),\
+if(lt(X,{radius})*gt(Y,{height}-{radius}),lte((X-{radius})*(X-{radius})+(Y-({height}-{radius}))*(Y-({height}-{radius})),{r2}),\
+if(gt(X,{width}-{radius})*gt(Y,{height}-{radius}),lte((X-({width}-{radius}))*(X-({width}-{radius}))+(Y-({height}-{radius}))*(Y-({height}-{radius})),{r2}),255))))"
+    )
 }
 
 fn append_zooms(graph: &mut FilterGraph, plan: &ExportPlan<'_>) {
@@ -194,14 +218,18 @@ fn append_background(
 ) {
     graph
         .filters
-        .push(background_filter(canvas, settings, background_image));
+        .push(background_filter(canvas, background_image));
     if settings.shadow {
         graph
             .filters
             .push(format!("{}split=2[fgmain][fgshadow]", graph.composed));
-        graph.filters.push(
-            "[fgshadow]format=rgba,colorchannelmixer=aa=0.45,gblur=sigma=14[shblur]".to_owned(),
-        );
+        // 在 1/4 分辨率上做模糊再放大，阴影视觉几乎一致但开销降低约一个数量级
+        let small_w = even(canvas.inner_width / 4).max(16);
+        let small_h = even(canvas.inner_height / 4).max(16);
+        graph.filters.push(format!(
+            "[fgshadow]format=rgba,scale={small_w}:{small_h}:flags=bilinear,colorchannelmixer=aa=0.45,gblur=sigma=3.5,scale={}:{}:flags=bilinear[shblur]",
+            canvas.inner_width, canvas.inner_height
+        ));
         graph
             .filters
             .push("[bg][shblur]overlay=(W-w)/2+10:(H-h)/2+14:shortest=1[bgshadow]".to_owned());
@@ -217,27 +245,17 @@ fn append_background(
     graph.composed = "[outv]".to_owned();
 }
 
-fn background_filter(
-    canvas: &Canvas,
-    settings: &ExportSettings,
-    background_image: Option<usize>,
-) -> String {
+fn background_filter(canvas: &Canvas, background_image: Option<usize>) -> String {
     let width = canvas.width;
     let height = canvas.height;
     let fps = canvas.fps;
     let total = canvas.total;
     if let Some(input) = background_image {
         return format!(
-            "[{input}:v]fps={fps},scale={width}:{height}:force_original_aspect_ratio=increase:flags=lanczos,crop={width}:{height},setsar=1,trim=duration={total:.3},setpts=PTS-STARTPTS[bg]"
+            "[{input}:v]fps={fps},scale={width}:{height}:force_original_aspect_ratio=increase:flags=bicubic,crop={width}:{height},setsar=1,trim=duration={total:.3},setpts=PTS-STARTPTS[bg]"
         );
     }
-    if settings.blur > 0 {
-        let radius = settings.blur.clamp(1, 40);
-        return format!(
-            "color=c={}:s={width}x{height}:r={fps}:d={total:.3},boxblur=luma_radius={radius}:chroma_radius={radius}[bg]",
-            canvas.background
-        );
-    }
+    // 纯色背景做模糊没有任何视觉变化，直接输出可省掉整帧 boxblur
     format!(
         "color=c={}:s={width}x{height}:r={fps}:d={total:.3}[bg]",
         canvas.background
@@ -449,11 +467,15 @@ fn atempo_volume(speed: f64, volume: f64) -> String {
 }
 
 fn camera_shape_filter(shape: &str, radius: i64) -> String {
+    // 用平方距离比较代替 hypot，避免每帧对摄像头区域做 30 万次开方
     let alpha = match shape {
-        "circle" => "if(lte(hypot(X-W/2,Y-H/2),min(W,H)/2),255,0)".to_owned(),
+        "circle" => {
+            "if(lte((X-W/2)*(X-W/2)+(Y-H/2)*(Y-H/2),(min(W,H)/2)*(min(W,H)/2)),255,0)".to_owned()
+        }
         "round" => {
             let radius = radius.max(2);
-            format!("if(lt(X,{radius})*lt(Y,{radius}),lte(hypot(X-{radius},Y-{radius}),{radius}),if(gt(X,W-{radius})*lt(Y,{radius}),lte(hypot(X-(W-{radius}),Y-{radius}),{radius}),if(lt(X,{radius})*gt(Y,H-{radius}),lte(hypot(X-{radius},Y-(H-{radius})),{radius}),if(gt(X,W-{radius})*gt(Y,H-{radius}),lte(hypot(X-(W-{radius}),Y-(H-{radius})),{radius}),255))))")
+            let r2 = radius * radius;
+            format!("if(lt(X,{radius})*lt(Y,{radius}),lte((X-{radius})*(X-{radius})+(Y-{radius})*(Y-{radius}),{r2}),if(gt(X,W-{radius})*lt(Y,{radius}),lte((X-(W-{radius}))*(X-(W-{radius}))+(Y-{radius})*(Y-{radius}),{r2}),if(lt(X,{radius})*gt(Y,H-{radius}),lte((X-{radius})*(X-{radius})+(Y-(H-{radius}))*(Y-(H-{radius})),{r2}),if(gt(X,W-{radius})*gt(Y,H-{radius}),lte((X-(W-{radius}))*(X-(W-{radius}))+(Y-(H-{radius}))*(Y-(H-{radius})),{r2}),255))))")
         }
         _ => "255".to_owned(),
     };
