@@ -91,7 +91,12 @@ impl SamplerHandle {
                             for (bit, btn) in [(0u8, 0u8), (1u8, 1u8), (2u8, 2u8)] {
                                 let b = 1u8 << bit;
                                 if (mask & b) != 0 && (prev_buttons & b) == 0 {
-                                    m.clicks.push(ClickEvent { t, x, y, button: btn });
+                                    m.clicks.push(ClickEvent {
+                                        t,
+                                        x,
+                                        y,
+                                        button: btn,
+                                    });
                                 }
                             }
                         }
@@ -101,11 +106,7 @@ impl SamplerHandle {
                 }
             })
             .ok();
-        Self {
-            stop,
-            join,
-            meta,
-        }
+        Self { stop, join, meta }
     }
 
     pub fn stop_and_take(&mut self) -> Arc<Mutex<CursorMeta>> {

@@ -94,7 +94,11 @@ pub fn normalize_zooms(zooms: &[ZoomItem]) -> Vec<ZoomItem> {
         .filter(|z| z.end > z.start + 0.05)
         .cloned()
         .collect();
-    list.sort_by(|a, b| a.start.partial_cmp(&b.start).unwrap_or(std::cmp::Ordering::Equal));
+    list.sort_by(|a, b| {
+        a.start
+            .partial_cmp(&b.start)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
     let mut out: Vec<ZoomItem> = Vec::new();
     for z in list {
         if let Some(last) = out.last_mut() {
@@ -124,9 +128,8 @@ pub fn zoompan_filter(input: &str, out: &str, z: &ZoomItem, fps: u32, iw: i64, i
     let start_f = (z.start * fps as f64).round() as i64;
     let end_f = (z.end * fps as f64).round() as i64;
     let ramp_f = (0.35f64.min(dur / 3.0).max(0.06) * fps as f64).max(1.0);
-    let lin = format!(
-        "min(min(max((on-{start_f})/{ramp_f:.4},0),1),max(({end_f}-on)/{ramp_f:.4},0))"
-    );
+    let lin =
+        format!("min(min(max((on-{start_f})/{ramp_f:.4},0),1),max(({end_f}-on)/{ramp_f:.4},0))");
     let w_expr = format!("({lin}*{lin}*(3-2*{lin}))");
     let uc = amount * fx - 0.5;
     let vc = amount * fy - 0.5;

@@ -1,17 +1,95 @@
 <script setup>
-import { computed, onBeforeUnmount } from 'vue'
+import { computed, ref, onBeforeUnmount } from 'vue'
 import AppIcon from '../AppIcon.vue'
-import { cameraPipPosition } from '../../stores/tray.js'
 import { totalDurationLabel } from '../../stores/editor.js'
 
 const props = defineProps({ controller: { type: Object, required: true } })
 const {
-  previewScale, previewCanvas, videoEl, cursorCanvas, playing, previewSrc, showCameraPip,
+  previewScale, previewCanvas, videoEl, cursorCanvas, playing, previewSrc,
   timeDisplay, canvasW, canvasH, sceneBackdropStyle, sceneScreenStyle,
   zoomPreviewStyle, onLoadedMetadata, togglePlay, onVideoPlay, onVideoPause,
   onVideoEnd, onVideoTime, seekToTime, seekBy, toggleFullscreen,
   previewFullscreen, controlsVisible, canvasStyle,
+  audioMediaClips, activeCameraClips, setMediaElement,
+  selectedMediaClipId, selectMediaClip, updateMediaClip,
 } = props.controller
+
+/** 正在拖动的摄像头片段：记录抓取偏移与当前中心点（相对画面 0-1） */
+const cameraDrag = ref(null)
+
+function onCameraPointerDown(event, clip) {
+  if (event.button !== 0) return
+  event.stopPropagation()
+  event.preventDefault()
+  selectMediaClip(clip.id)
+  const el = event.currentTarget
+  const stage = el.closest('.scene-screen')
+  if (!stage) return
+  const rect = el.getBoundingClientRect()
+  const area = stage.getBoundingClientRect()
+  if (!area.width || !area.height) return
+  cameraDrag.value = {
+    id: clip.id,
+    grabX: (event.clientX - (rect.left + rect.width / 2)) / area.width,
+    grabY: (event.clientY - (rect.top + rect.height / 2)) / area.height,
+    cx: (rect.left + rect.width / 2 - area.left) / area.width,
+    cy: (rect.top + rect.height / 2 - area.top) / area.height,
+    area: { left: area.left, top: area.top, width: area.width, height: area.height },
+  }
+  el.setPointerCapture?.(event.pointerId)
+}
+
+function onCameraPointerMove(event) {
+  const d = cameraDrag.value
+  if (!d) return
+  const { area } = d
+  cameraDrag.value = {
+    ...d,
+    cx: (event.clientX - area.left) / area.width - d.grabX,
+    cy: (event.clientY - area.top) / area.height - d.grabY,
+  }
+}
+
+/** 松开后吸附到最近的九宫格锚点（与悬浮预览、导出合成保持一致） */
+function onCameraPointerUp() {
+  const d = cameraDrag.value
+  if (!d) return
+  cameraDrag.value = null
+  const cx = Math.min(1, Math.max(0, d.cx))
+  const cy = Math.min(1, Math.max(0, d.cy))
+  const column = cx < 1 / 3 ? 'Left' : cx > 2 / 3 ? 'Right' : 'Center'
+  const row = cy < 1 / 3 ? 'top' : cy > 2 / 3 ? 'bottom' : 'middle'
+  updateMediaClip(d.id, { position: `${row}${column}` })
+}
+
+function cameraStyle(clip) {
+  const style = {
+    height: `${Math.min(72, 28 * (Number(clip.scale) || 1))}%`,
+    borderRadius: clip.shape === 'circle' ? '50%' : clip.shape === 'rect' ? '0' : '14%',
+  }
+  const d = cameraDrag.value
+  if (d && d.id === clip.id) {
+    // 拖动中跟随指针中心，松开后再吸附到九宫格
+    style.left = `${d.cx * 100}%`
+    style.top = `${d.cy * 100}%`
+    style.right = 'auto'
+    style.bottom = 'auto'
+    style.transform = 'translate(-50%, -50%)'
+    style.zIndex = 9
+    return style
+  }
+  const position = clip.position || 'bottomRight'
+  if (position.startsWith('top')) style.top = '5%'
+  else if (position.startsWith('bottom')) style.bottom = '5%'
+  else { style.top = '50%'; style.transform = 'translateY(-50%)' }
+  if (position.endsWith('Left')) style.left = '3%'
+  else if (position.endsWith('Right')) style.right = '3%'
+  else {
+    style.left = '50%'
+    style.transform = style.transform ? 'translate(-50%, -50%)' : 'translateX(-50%)'
+  }
+  return style
+}
 // 全屏且控制条已自动隐藏时，画面区域一起隐藏鼠标指针
 const uiIdle = computed(() => previewFullscreen.value && !controlsVisible.value)
 
@@ -45,7 +123,7 @@ onBeforeUnmount(() => clearTimeout(stageClickTimer))
           <div class="scene-frame">
             <div class="scene-screen" :style="sceneScreenStyle">
               <div class="zoom-stage" :style="zoomPreviewStyle">
-                <video v-if="previewSrc" ref="videoEl" class="video-real" :src="previewSrc" playsinline
+                <video v-if="previewSrc" ref="videoEl" class="video-real" :src="previewSrc" :muted="true" playsinline preload="auto"
                   @loadedmetadata="onLoadedMetadata" @play="onVideoPlay" @pause="onVideoPause"
                   @ended="onVideoEnd" @timeupdate="onVideoTime"></video>
                 <div v-if="!previewSrc" class="video-empty">
@@ -53,17 +131,27 @@ onBeforeUnmount(() => clearTimeout(stageClickTimer))
                   <span>时间轴为空 · 从左侧素材库添加片段</span>
                 </div>
               </div>
+              <video v-for="clip in activeCameraClips" :key="clip.id" :ref="(el) => setMediaElement(clip.id, el)"
+                class="camera-preview"
+                :class="[`shape-${clip.shape || 'round'}`, { selected: selectedMediaClipId === clip.id, dragging: cameraDrag && cameraDrag.id === clip.id }]"
+                :style="cameraStyle(clip)"
+                draggable="false"
+                @pointerdown="onCameraPointerDown($event, clip)"
+                @pointermove="onCameraPointerMove"
+                @pointerup="onCameraPointerUp"
+                @pointercancel="onCameraPointerUp"
+                @click.stop
+                :src="clip.videoUrl" muted playsinline preload="auto"></video>
               <canvas v-if="previewSrc" ref="cursorCanvas" class="cursor-overlay-canvas" :width="canvasW" :height="canvasH"></canvas>
             </div>
           </div>
           <canvas v-if="previewSrc" ref="previewCanvas" class="video-overlay-canvas" width="1280" height="720"></canvas>
-          <div v-if="showCameraPip" class="camera-pip" :class="'pip-' + cameraPipPosition">
-            <AppIcon name="camera" :size="20" />
-          </div>
           <button v-if="!previewFullscreen" class="scene-fs" title="全屏预览" @click.stop="toggleFullscreen"><AppIcon name="monitor" :size="14" /></button>
         </div>
       </div>
     </div>
+    <audio v-for="clip in audioMediaClips" :key="clip.id" :ref="(el) => setMediaElement(clip.id, el)"
+      :src="clip.videoUrl" preload="auto"></audio>
     <div class="stage-controls" :class="{ 'auto-hidden': uiIdle }" @dblclick="onControlsDblClick">
       <div class="sc-zone sc-left">
         <button class="icon-btn" title="回到开头" @click="seekToTime(0)"><AppIcon name="stop" :size="14" /></button>
@@ -100,16 +188,6 @@ onBeforeUnmount(() => clearTimeout(stageClickTimer))
 .scene-screen { position: absolute; overflow: hidden; background: linear-gradient(180deg, #eef1f6, #dde3ec); }
 .scene-fs { position: absolute; top: 8px; right: 8px; z-index: 12; width: 26px; height: 26px; border-radius: 6px; background: rgba(10,16,28,.42); color: #fff; display: grid; place-items: center; opacity: .85; transition: opacity var(--transition), background var(--transition); }
 .scene-fs:hover { opacity: 1; background: rgba(10,16,28,.6); }
-.camera-pip { position: absolute; width: 11%; aspect-ratio: 1; height: auto; border-radius: 50%; background: linear-gradient(135deg,#7b5ec4,#3363b6); border: 3px solid rgba(255,255,255,.7); display: grid; place-items: center; color: #fff; z-index: 6; }
-.camera-pip.pip-topLeft { top: 6%; left: 4%; }
-.camera-pip.pip-topCenter { top: 6%; left: 50%; transform: translateX(-50%); }
-.camera-pip.pip-topRight { top: 6%; right: 4%; }
-.camera-pip.pip-middleLeft { top: 50%; left: 4%; transform: translateY(-50%); }
-.camera-pip.pip-middleCenter { top: 50%; left: 50%; transform: translate(-50%, -50%); }
-.camera-pip.pip-middleRight { top: 50%; right: 4%; transform: translateY(-50%); }
-.camera-pip.pip-bottomLeft { bottom: 6%; left: 4%; }
-.camera-pip.pip-bottomCenter { bottom: 6%; left: 50%; transform: translateX(-50%); }
-.camera-pip.pip-bottomRight { bottom: 6%; right: 4%; }
 .stage-controls { height: 46px; flex: 0 0 46px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px; padding: 0 16px; background: var(--color-bg); border-top: 1px solid var(--border-color); overflow: hidden; }
 .sc-zone { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .sc-left { justify-content: flex-start; }
@@ -157,5 +235,10 @@ onBeforeUnmount(() => clearTimeout(stageClickTimer))
 @keyframes capRise { 0%,100% { transform: translate(-50%, 8px); opacity: .5; } 50% { transform: translate(-50%, 0); opacity: 1; } }
 @keyframes capPop { 0%,100% { transform: translate(-50%, 0) scale(.94); opacity: .6; } 50% { transform: translate(-50%, 0) scale(1); opacity: 1; } }
 .zoom-stage { position: absolute; inset: 0; transform-origin: 0 0; will-change: transform; background: #0e1524; }
+.camera-preview { position: absolute; width: auto; max-width: 46%; object-fit: cover; overflow: hidden; pointer-events: auto; cursor: grab; touch-action: none; background: #111; z-index: 4; }
+.camera-preview:hover { outline: 1px dashed rgba(255, 255, 255, 0.45); outline-offset: 2px; }
+.camera-preview.selected { outline: 2px solid var(--color-primary, #4a7fd4); outline-offset: 2px; }
+.camera-preview.dragging { cursor: grabbing; opacity: 0.92; }
+.camera-preview.shape-circle { aspect-ratio: 1; }
 .cursor-overlay-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
 </style>

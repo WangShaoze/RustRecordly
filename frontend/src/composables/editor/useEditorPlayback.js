@@ -1,7 +1,7 @@
 import { ref, computed, watch, nextTick, onMounted, onUnmounted } from 'vue'
-import { cameraOn, cameraPipEnabled } from '../../stores/tray.js'
 import {
   clips, selectedClipId, totalDuration, outputDuration,
+  mediaTracks, mediaClips, mediaClipStart,
 } from '../../stores/editor.js'
 import { captions, annotations, zooms, renderPreview } from '../../stores/overlays.js'
 import { cursorCfg, renderCursorOverlay } from '../../stores/cursor.js'
@@ -47,7 +47,43 @@ export function useEditorPlayback() {
   })
 
   const previewSrc = computed(() => activeTimelineClip.value?.clip?.videoUrl || '')
-  const showCameraPip = computed(() => cameraOn.value && cameraPipEnabled.value && !!previewSrc.value)
+  const cameraMediaClips = computed(() => mediaClips.value.filter((c) => c.kind === 'camera'))
+  const audioMediaClips = computed(() => mediaClips.value.filter((c) => c.kind === 'audio'))
+  const activeCameraClips = computed(() => cameraMediaClips.value.filter((clip) => {
+    const track = mediaTracks.value.find((t) => t.id === clip.trackId)
+    const start = mediaClipStart(clip)
+    return track?.visible !== false && currentTime.value >= start
+      && currentTime.value < start + outputDuration(clip)
+  }))
+  const mediaEls = new Map()
+  function setMediaElement(id, el) {
+    if (el) mediaEls.set(id, el)
+    else mediaEls.delete(id)
+  }
+  function syncMediaElements() {
+    for (const clip of mediaClips.value) {
+      const el = mediaEls.get(clip.id)
+      if (!el) continue
+      const track = mediaTracks.value.find((t) => t.id === clip.trackId)
+      const start = mediaClipStart(clip)
+      const active = track?.visible !== false && currentTime.value >= start
+        && currentTime.value < start + outputDuration(clip)
+      const speed = Math.max(0.25, Math.min(4, clip.speed || 1))
+      try { el.playbackRate = speed } catch { /* 忽略浏览器不支持的倍速 */ }
+      el.muted = clip.kind === 'camera' || !!clip.muted || !!track?.muted
+      if (clip.kind === 'audio') el.volume = Math.max(0, Math.min(1, clip.volume ?? 1))
+      if (!active) {
+        if (!el.paused) el.pause()
+        continue
+      }
+      const sourceTime = clip.trimStart + (currentTime.value - start) * speed
+      if (Math.abs(el.currentTime - sourceTime) > 0.2) {
+        try { el.currentTime = sourceTime } catch { /* 元数据未就绪 */ }
+      }
+      if (playing.value && el.paused) el.play().catch(() => {})
+      else if (!playing.value && !el.paused) el.pause()
+    }
+  }
   const playheadPct = computed(() => Math.min(100, (currentTime.value / timelineTotal.value) * 100))
   const timeDisplay = computed(() => {
     const totalSec = Math.floor(currentTime.value)
@@ -76,16 +112,17 @@ export function useEditorPlayback() {
   function togglePlay() {
     const v = videoEl.value
     if (!v || !previewSrc.value) return
-    if (playing.value) v.pause()
+    if (playing.value) { v.pause(); playing.value = false; syncMediaElements() }
     else {
       if (currentTime.value >= totalDuration.value - 0.01) seekToTime(0)
       applyClipStart()
       v.play().catch(() => {})
       playing.value = true
+      syncMediaElements()
     }
   }
-  function onVideoPlay() { playing.value = true }
-  function onVideoPause() { playing.value = false }
+  function onVideoPlay() { playing.value = true; syncMediaElements() }
+  function onVideoPause() { playing.value = false; syncMediaElements() }
   function advanceToNext() {
     const idx = timelineClips.value.findIndex((x) => x.id === activeTimelineClip.value?.item?.id)
     const next = timelineClips.value[idx + 1]
@@ -107,11 +144,13 @@ export function useEditorPlayback() {
     if (srcTime >= info.clip.trimEnd - 0.04) { advanceToNext(); return }
     const local = Math.max(0, (srcTime - info.clip.trimStart) / Math.max(0.05, info.clip.speed))
     currentTime.value = Math.min(info.item.offset + local, info.item.offset + info.item.dur)
+    syncMediaElements()
   }
   function onVideoEnd() { advanceToNext() }
   function seekToTime(t) {
     currentTime.value = Math.max(0, Math.min(totalDuration.value, t))
     applyClipStart()
+    nextTick(syncMediaElements)
   }
   /** 相对快进/后退（预览控制条使用） */
   function seekBy(delta) {
@@ -124,6 +163,13 @@ export function useEditorPlayback() {
     nextTick(applyClipStart)
   })
   watch(timelineClips, () => { nextTick(applyClipStart) })
+  watch([mediaClips, mediaTracks], () => nextTick(syncMediaElements), { deep: true })
+  watch(previewSrc, () => {
+    nextTick(() => {
+      applyClipStart()
+      if (playing.value) videoEl.value?.play().catch(() => {})
+    })
+  })
 
   const cursorCanvas = ref(null)
   const canvasW = 1280
@@ -146,6 +192,7 @@ export function useEditorPlayback() {
     window.addEventListener('mousemove', onMouseMove)
     const loop = () => {
       if (playing.value) onVideoTime()
+      syncMediaElements()
       redrawOverlays()
       previewRaf = requestAnimationFrame(loop)
     }
@@ -155,6 +202,8 @@ export function useEditorPlayback() {
     if (previewRaf) cancelAnimationFrame(previewRaf)
     document.removeEventListener('fullscreenchange', syncFullscreenState)
     window.removeEventListener('mousemove', onMouseMove)
+    for (const el of mediaEls.values()) el.pause()
+    mediaEls.clear()
   })
 
   // ---------- 全屏预览：画面铺满，控制条只在鼠标靠近底部时出现 ----------
@@ -202,7 +251,8 @@ export function useEditorPlayback() {
 
   return {
     previewScale, previewCanvas, videoEl, cursorCanvas, playing, currentTime,
-    timelineTotal, timelineClips, activeTimelineClip, previewSrc, showCameraPip,
+    timelineTotal, timelineClips, activeTimelineClip, previewSrc,
+    cameraMediaClips, audioMediaClips, activeCameraClips, setMediaElement,
     playheadPct, timeDisplay, videoAspect, canvasW, canvasH,
     previewFullscreen, controlsVisible, canvasStyle,
     onLoadedMetadata, togglePlay, onVideoPlay, onVideoPause, onVideoEnd, onVideoTime,

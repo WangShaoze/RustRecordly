@@ -1,7 +1,17 @@
 // ---------------- 软件像素绘制（ARGB） ----------------
 
 /// ARGB 像素缓冲上的 src-over 混合
-pub(crate) fn blend_px(buf: &mut [u8], w: u32, h: u32, x: i32, y: i32, r: f32, g: f32, b: f32, a: f32) {
+pub(crate) fn blend_px(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    x: i32,
+    y: i32,
+    r: f32,
+    g: f32,
+    b: f32,
+    a: f32,
+) {
     if x < 0 || y < 0 || x >= w as i32 || y >= h as i32 || a <= 0.001 {
         return;
     }
@@ -22,7 +32,16 @@ pub(crate) fn blend_px(buf: &mut [u8], w: u32, h: u32, x: i32, y: i32, r: f32, g
     buf[i + 3] = ob.round().clamp(0.0, 255.0) as u8;
 }
 
-pub(crate) fn fill_disc(buf: &mut [u8], w: u32, h: u32, cx: f64, cy: f64, r: f64, rgb: (f32, f32, f32), alpha: f32) {
+pub(crate) fn fill_disc(
+    buf: &mut [u8],
+    w: u32,
+    h: u32,
+    cx: f64,
+    cy: f64,
+    r: f64,
+    rgb: (f32, f32, f32),
+    alpha: f32,
+) {
     let r = r.max(0.5);
     let (x0, x1) = ((cx - r - 1.0).floor() as i32, (cx + r + 1.0).ceil() as i32);
     let (y0, y1) = ((cy - r - 1.0).floor() as i32, (cy + r + 1.0).ceil() as i32);

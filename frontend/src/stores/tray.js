@@ -14,11 +14,17 @@ import { registerRecording, refreshAssets, assets, fmtDuration } from './assets'
 // ---------------- 会话参数 ----------------
 export const source = ref('screen') // 仅支持全屏；window/region 预留
 export const micOn = ref(localStorage.getItem('recordly:mic') !== '0')
-export const systemAudioOn = ref(false) // 后端暂不支持系统回环采集
-export const cameraOn = ref(false) // 后端暂不支持摄像头叠加；只有真正采集到摄像头时才为 true
+export const systemAudioOn = ref(false) // 系统声音：后端通过 dshow 回环设备（立体声混音 / What U Hear）采集
+export const systemAudioDevice = ref(localStorage.getItem('recordly:system-audio-device') || null)
+export const micDevice = ref(localStorage.getItem('recordly:mic-device') || null)
+export const cameraDevice = ref(localStorage.getItem('recordly:camera-device') || null)
+export const cameraPreviewVisible = ref(localStorage.getItem('recordly:camera-preview') !== '0')
+export const cameraOn = ref(false) // 摄像头画中画：后端用第二个 dshow 视频输入叠加到画面
 /** 摄像头画中画：是否显示与位置配置（为后续摄像头支持预留，先持久化） */
 export const cameraPipEnabled = ref(localStorage.getItem('recordly:camera-pip') !== '0')
 export const cameraPipPosition = ref(localStorage.getItem('recordly:camera-position') || 'bottomRight')
+export const cameraPipShape = ref(localStorage.getItem('recordly:camera-shape') || 'round')
+export const cameraPipScale = ref(Number(localStorage.getItem('recordly:camera-scale')) || 1)
 export const CAMERA_POSITIONS = [
   { id: 'topLeft', label: '左上' },
   { id: 'topCenter', label: '上中' },
@@ -33,11 +39,25 @@ export const CAMERA_POSITIONS = [
 export const countdownSeconds = ref(Number(localStorage.getItem('recordly:countdown')) || 3)
 export const fps = ref(Number(localStorage.getItem('recordly:fps')) || 30)
 export const quality = ref(localStorage.getItem('recordly:quality') || 'standard') // 画质预设
+/** 悬浮条选中的显示器序号（null = 主显示器）；与原生悬浮条共享同一份参数 */
+export const displayIndex = ref(null)
+
+/** 请求打开待机态悬浮条（由 useRecorderIntegration 执行实际的显示/隐藏） */
+export const openBarRequest = ref(0)
+export function openRecorderBar() {
+  openBarRequest.value += 1
+}
 
 // 这几项会被悬浮条直接读取来启动录制（悬浮条是独立窗口，拿不到主窗口的 store）
 watch(cameraPipEnabled, (v) => localStorage.setItem('recordly:camera-pip', v ? '1' : '0'))
 watch(cameraPipPosition, (v) => localStorage.setItem('recordly:camera-position', v))
+watch(cameraPipShape, (v) => localStorage.setItem('recordly:camera-shape', v))
+watch(cameraPipScale, (v) => localStorage.setItem('recordly:camera-scale', String(v)))
 watch(micOn, (v) => localStorage.setItem('recordly:mic', v ? '1' : '0'))
+watch(systemAudioDevice, (v) => localStorage.setItem('recordly:system-audio-device', v || ''))
+watch(micDevice, (v) => localStorage.setItem('recordly:mic-device', v || ''))
+watch(cameraDevice, (v) => localStorage.setItem('recordly:camera-device', v || ''))
+watch(cameraPreviewVisible, (v) => localStorage.setItem('recordly:camera-preview', v ? '1' : '0'))
 watch(countdownSeconds, (v) => localStorage.setItem('recordly:countdown', String(v)))
 watch(fps, (v) => localStorage.setItem('recordly:fps', String(v)))
 watch(quality, (v) => localStorage.setItem('recordly:quality', v))
@@ -127,9 +147,18 @@ async function enterRecording() {
       regionEnabled: false,
       region: null,
       mic: micOn.value,
-      micDevice: null,
+      micDevice: micDevice.value,
+      systemAudio: systemAudioOn.value,
+      systemAudioDevice: systemAudioDevice.value,
+      camera: cameraOn.value,
+      cameraDevice: cameraDevice.value,
+      cameraPosition: cameraPipPosition.value,
+      cameraShape: cameraPipShape.value,
+      cameraScale: cameraPipScale.value,
       quality: quality.value,
       countdown: countdownSeconds.value,
+      display: displayIndex.value,
+      window: null,
     })
   } catch (e) {
     const msg = errorText(e, '无法启动录制')
@@ -171,16 +200,9 @@ export async function stopRecording() {
   trayMode.value = false
 
   if (path) {
-    const asset = registerRecording(path, targetCollectionId.value)
-    if (asset) {
-      // 列表刷新后用真实素材对象回填登记信息
-      await refreshAssets()
-      const real = assets.value.find((a) => a.path === path)
-      registeredAsset.value = real || asset
-      window.dispatchEvent(new CustomEvent('recordly:recording-ready', { detail: registeredAsset.value }))
-    } else {
-      registeredAsset.value = null
-    }
+    // 停止后后端返回本次录制的项目目录：交给编辑器按工程载入屏幕/摄像头/音轨
+    registeredAsset.value = null
+    window.dispatchEvent(new CustomEvent('recordly:recording-ready', { detail: { dir: path } }))
   } else {
     registeredAsset.value = null
   }

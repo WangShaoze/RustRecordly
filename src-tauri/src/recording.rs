@@ -12,6 +12,20 @@ use std::time::{Duration, Instant};
 pub(crate) enum RecordMode {
     /// 指定屏幕/区域（坐标为虚拟桌面中的物理像素）
     Screen { x: i32, y: i32, w: u32, h: u32 },
+    /// 单个窗口（gdigrab hwnd）；w/h 为窗口客户区尺寸
+    Window { hwnd: isize, w: u32, h: u32 },
+}
+
+/// 摄像头画中画：独立录制视频轨，预览和导出时再叠加到屏幕画面
+#[derive(Clone)]
+pub(crate) struct CameraOverlay {
+    pub(crate) device: String,
+    /// topLeft / topCenter / topRight / middleLeft / middleCenter / middleRight / bottomLeft / bottomCenter / bottomRight
+    pub(crate) position: String,
+    /// round / rect / circle
+    pub(crate) shape: String,
+    /// 相对默认画中画高度的缩放比例
+    pub(crate) scale: f32,
 }
 
 #[derive(Clone)]
@@ -24,6 +38,10 @@ pub(crate) struct RecordConfig {
     pub(crate) output_idx: usize,
     pub(crate) fps: u32,
     pub(crate) mic_device: Option<String>,
+    /// 系统声音回环设备（立体声混音 / What U Hear 等 dshow 音频设备）
+    pub(crate) system_audio_device: Option<String>,
+    /// 摄像头画中画（可选）
+    pub(crate) camera: Option<CameraOverlay>,
     pub(crate) crf: u32,
 }
 
@@ -32,15 +50,35 @@ struct Recorder {
     path: PathBuf,
     /// FFmpeg 的 stderr（后台线程持续读取），用于把真实失败原因透出到界面
     stderr: Arc<Mutex<String>>,
+    /// 摄像头录制进程的预览帧读取线程（stdout 关闭后自行退出）
+    reader: Option<std::thread::JoinHandle<()>>,
+}
+
+/// 一条独立音频轨（麦克风 / 系统声音）：独立进程、独立文件、独立分段。
+/// 项目里保留为独立素材，编辑器可分别调音量/静音/裁剪。
+struct AudioTrack {
+    /// mic / system
+    kind: &'static str,
+    device: String,
+    /// 最终文件，如 dir/mic.m4a
+    path: PathBuf,
+    segments: Vec<PathBuf>,
+    active: Option<AudioRecorder>,
 }
 
 /// 一次录制会话：暂停时把当前分段收尾，恢复时新开分段，最终 stop 时按原版思路拼接。
 pub(crate) struct RecordingSession {
     active: Option<Recorder>,
+    /// 独立摄像头进程，与屏幕分段同步暂停、恢复和收尾
+    camera_active: Option<Recorder>,
+    /// 独立音频轨（麦克风 / 系统声音）
+    audio_tracks: Vec<AudioTrack>,
     segments: Vec<PathBuf>,
+    camera_segments: Vec<PathBuf>,
     clock: cursor::SessionClock,
     sampler: Option<cursor::SamplerHandle>,
     cfg: RecordConfig,
+    /// 屏幕轨最终文件（dir/screen.mp4）
     output: PathBuf,
 }
 
@@ -50,11 +88,22 @@ pub(crate) struct RecordingSession {
 pub(crate) fn ffmpeg_args(cfg: &RecordConfig, output: &Path) -> Vec<String> {
     let (x, y, w, h) = match &cfg.mode {
         RecordMode::Screen { x, y, w, h } => (*x, *y, *w, *h),
+        RecordMode::Window { w, h, .. } => (0, 0, *w, *h),
     };
-    // 使用 Desktop Duplication (ddagrab) 而不是 gdigrab：
-    // gdigrab 走 GDI BitBlt，被 SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) 排除的
-    // 悬浮录制条会在画面里留下一块纯黑矩形；ddagrab 走 DXGI Desktop Duplication，
-    // 能真正把该窗口从画面中剔除，录像里看不到悬浮条，也不会有黑块。
+    // 屏幕采集走 Desktop Duplication (ddagrab)：gdigrab 走 GDI BitBlt，被
+    // SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE) 排除的悬浮录制条会在画面里
+    // 留下纯黑矩形；ddagrab 能真正把该窗口从画面中剔除。
+    // 单窗口采集只能用 gdigrab（ddagrab 无法按窗口裁切）。
+    let window_hwnd = match &cfg.mode {
+        RecordMode::Window { hwnd, .. } => Some(*hwnd),
+        _ => None,
+    };
+    // 屏幕是硬件帧需要 hwdownload；窗口是软件帧直接转 bgra
+    let base_filter = if window_hwnd.is_some() {
+        "format=bgra"
+    } else {
+        "hwdownload,format=bgra"
+    };
     let mut args: Vec<String> = vec![
         "-y".into(),
         "-hide_banner".into(),
@@ -65,30 +114,44 @@ pub(crate) fn ffmpeg_args(cfg: &RecordConfig, output: &Path) -> Vec<String> {
         "d3d11va=hw".into(),
         "-filter_hw_device".into(),
         "hw".into(),
-        "-f".into(),
-        "lavfi".into(),
-        "-i".into(),
-        // draw_mouse=0：不把系统光标烧死在原始画面里。
-        // 光标大小/样式/颜色、点击回弹与点击特效统一由鼠标遥测在预览与导出时逐帧重建。
-        format!(
-            "ddagrab=framerate={}:draw_mouse=0:output_idx={}:offset_x={}:offset_y={}:video_size={}x{}",
-            cfg.fps, cfg.output_idx, x, y, w, h
-        ),
     ];
 
-    let has_mic = cfg.mic_device.is_some();
-    if let Some(dev) = &cfg.mic_device {
-        args.push("-f".into());
-        args.push("dshow".into());
-        args.push("-i".into());
-        args.push(format!("audio={dev}"));
+    // 摄像头由独立进程录制，屏幕轨只包含纯屏幕画面，后续 zoom 不会放大摄像头。
+    // 画面采集：屏幕（ddagrab）或单个窗口（gdigrab hwnd）
+    match window_hwnd {
+        Some(hwnd) => {
+            args.push("-thread_queue_size".into());
+            args.push("512".into());
+            args.push("-f".into());
+            args.push("gdigrab".into());
+            args.push("-framerate".into());
+            args.push(cfg.fps.to_string());
+            args.push("-draw_mouse".into());
+            args.push("0".into());
+            args.push("-i".into());
+            args.push(format!("hwnd=0x{:x}", hwnd as usize));
+        }
+        None => {
+            args.push("-f".into());
+            args.push("lavfi".into());
+            args.push("-i".into());
+            // draw_mouse=0：不把系统光标烧死在原始画面里。
+            // 光标大小/样式/颜色、点击回弹与点击特效统一由鼠标遥测在预览与导出时逐帧重建。
+            args.push(format!(
+                "ddagrab=framerate={}:draw_mouse=0:output_idx={}:offset_x={}:offset_y={}:video_size={}x{}",
+                cfg.fps, cfg.output_idx, x, y, w, h
+            ));
+        }
     }
 
-    // -vf 属于输出选项：必须放在所有 -i 之后，否则带麦克风时会被误解析为音频输入参数
-    // ddagrab 输出 d3d11 硬件帧，下载为主存像素后再交给 libx264
-    args.push("-vf".into());
-    args.push("hwdownload,format=bgra".into());
+    // 屏幕轨只包含画面：麦克风与系统声音各自独立录制（mic.m4a / system.m4a），
+    // 编辑器里分轨调节，导出时再混音。这样项目里每条记录都是独立、可再编辑的素材。
+    if window_hwnd.is_none() {
+        args.push("-vf".into());
+        args.push(base_filter.into());
+    }
 
+    args.push("-an".into());
     args.push("-c:v".into());
     args.push("libx264".into());
     args.push("-preset".into());
@@ -97,12 +160,6 @@ pub(crate) fn ffmpeg_args(cfg: &RecordConfig, output: &Path) -> Vec<String> {
     args.push(cfg.crf.to_string());
     args.push("-pix_fmt".into());
     args.push("yuv420p".into());
-    if has_mic {
-        args.push("-c:a".into());
-        args.push("aac".into());
-        args.push("-b:a".into());
-        args.push("128k".into());
-    }
     // faststart：把 moov 索引放到文件头，写完即可直接播放/预览（与原版一致）
     args.push("-movflags".into());
     args.push("+faststart".into());
@@ -115,6 +172,151 @@ pub(crate) fn ffmpeg_args(cfg: &RecordConfig, output: &Path) -> Vec<String> {
     // 录制时长由我们自己控制（停止时给 ffmpeg 写 q 优雅封装），不需要 -shortest。
     args.push(output.to_string_lossy().to_string());
     args
+}
+
+/// 独立摄像头轨只保存原始画面，不在这里缩放、裁形或叠加。
+/// 第二个输出把同一路摄像头画面缩成预览尺寸，经 stdout 交给悬浮预览窗，
+/// 这样录制过程中也能看到摄像头（摄像头设备只被打开一次）。
+fn camera_args(camera: &CameraOverlay, crf: u32, output: &Path) -> Vec<String> {
+    vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "warning".into(),
+        "-thread_queue_size".into(),
+        "512".into(),
+        "-f".into(),
+        "dshow".into(),
+        "-i".into(),
+        format!("video={}", camera.device),
+        "-an".into(),
+        "-c:v".into(),
+        "libx264".into(),
+        "-preset".into(),
+        "veryfast".into(),
+        "-crf".into(),
+        crf.to_string(),
+        "-pix_fmt".into(),
+        "yuv420p".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        output.to_string_lossy().to_string(),
+        "-map".into(),
+        "0:v".into(),
+        "-vf".into(),
+        crate::bar::camera_preview_filter(),
+        "-pix_fmt".into(),
+        "bgra".into(),
+        "-f".into(),
+        "rawvideo".into(),
+        "pipe:1".into(),
+    ]
+}
+
+// ---------------- 独立音频轨 ----------------
+//
+// 麦克风与系统声音回环各自一个 ffmpeg 进程、各自一个文件，
+// 这样项目里是两条真正独立的音轨，编辑器可以分别调音量/静音/裁剪。
+
+/// 单设备音频录制参数（m4a / aac）
+fn audio_args(device: &str, output: &Path) -> Vec<String> {
+    vec![
+        "-y".into(),
+        "-hide_banner".into(),
+        "-loglevel".into(),
+        "warning".into(),
+        "-thread_queue_size".into(),
+        "512".into(),
+        "-f".into(),
+        "dshow".into(),
+        "-i".into(),
+        format!("audio={device}"),
+        "-c:a".into(),
+        "aac".into(),
+        "-b:a".into(),
+        "128k".into(),
+        "-ar".into(),
+        "48000".into(),
+        "-movflags".into(),
+        "+faststart".into(),
+        output.to_string_lossy().to_string(),
+    ]
+}
+
+/// 独立音频录制进程
+struct AudioRecorder {
+    child: Child,
+    path: PathBuf,
+    stderr: Arc<Mutex<String>>,
+}
+
+impl AudioRecorder {
+    fn start(ffmpeg: &Path, device: &str, output: &Path) -> Result<Self, String> {
+        if let Some(parent) = output.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let args = audio_args(device, output);
+        boot_log(&format!(
+            "audio ffmpeg cmd: {} {}",
+            ffmpeg.display(),
+            args.join(" ")
+        ));
+        let mut cmd = Command::new(ffmpeg);
+        cmd.args(&args)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped());
+        no_window(&mut cmd);
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| format!("无法启动音频采集进程：{e}"))?;
+        let stderr_buf = Arc::new(Mutex::new(String::new()));
+        if let Some(stderr) = child.stderr.take() {
+            let sink = Arc::clone(&stderr_buf);
+            std::thread::spawn(move || drain_stream(stderr, sink));
+        }
+        // 设备被占用 / 不存在时 ffmpeg 会很快退出，这里等一下把真实原因带出来
+        for _ in 0..10 {
+            match child.try_wait() {
+                Ok(Some(status)) => {
+                    let err = stderr_buf.lock().unwrap().clone();
+                    return Err(format!(
+                        "音频采集启动失败（{status}）：{}",
+                        last_error_line(&err)
+                    ));
+                }
+                Ok(None) => std::thread::sleep(Duration::from_millis(60)),
+                Err(e) => return Err(format!("等待音频采集进程失败：{e}")),
+            }
+        }
+        Ok(Self {
+            child,
+            path: output.to_path_buf(),
+            stderr: stderr_buf,
+        })
+    }
+
+    /// 优雅停止（写 q 让 aac/m4a 写完索引），返回音频文件路径
+    fn stop(mut self) -> PathBuf {
+        if let Some(stdin) = self.child.stdin.as_mut() {
+            let _ = writeln!(stdin, "q");
+            let _ = stdin.flush();
+        }
+        for _ in 0..250 {
+            match self.child.try_wait() {
+                Ok(Some(_)) => break,
+                Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+                Err(_) => break,
+            }
+        }
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+        let err = self.stderr.lock().unwrap().clone();
+        if !err.trim().is_empty() {
+            boot_log(&format!("audio ffmpeg stderr:\n{err}"));
+        }
+        self.path
+    }
 }
 
 /// ffmpeg 子进程的启动方式。
@@ -166,15 +368,19 @@ impl Recorder {
     fn start_once(
         ffmpeg: &Path,
         output: &Path,
-        _cfg: &RecordConfig,
         args: &[String],
         cmdline: &str,
         mode: LaunchMode,
+        preview_pipe: bool,
     ) -> Result<Self, String> {
         let mut cmd = Command::new(ffmpeg);
         cmd.args(args)
             .stdin(Stdio::piped())
-            .stdout(Stdio::null())
+            .stdout(if preview_pipe {
+                Stdio::piped()
+            } else {
+                Stdio::null()
+            })
             .stderr(Stdio::piped());
         if mode != LaunchMode::AllowConsole {
             no_window(&mut cmd);
@@ -186,6 +392,12 @@ impl Recorder {
                 e.raw_os_error()
             )
         })?;
+        // 预览帧必须立刻开始读：stdout 管道写满会把 ffmpeg 的输出线程堵死
+        let reader = if preview_pipe {
+            child.stdout.take().and_then(crate::bar::spawn_camera_pipe)
+        } else {
+            None
+        };
 
         // 后台读取 stderr：ffmpeg 的报错全在这里，之前被丢弃导致失败完全不可见
         let stderr_buf = Arc::new(Mutex::new(String::new()));
@@ -204,7 +416,10 @@ impl Recorder {
         //   固定时间点判「没写出数据」会误杀健康的录制，所以这里改成轮询等待
         let deadline = Instant::now() + Duration::from_secs(10);
         loop {
-            if std::fs::metadata(output).map(|m| m.len() > 0).unwrap_or(false) {
+            if std::fs::metadata(output)
+                .map(|m| m.len() > 0)
+                .unwrap_or(false)
+            {
                 break;
             }
             if let Ok(Some(status)) = child.try_wait() {
@@ -253,6 +468,7 @@ impl Recorder {
             child,
             path: output.to_path_buf(),
             stderr: stderr_buf,
+            reader,
         })
     }
 
@@ -265,10 +481,27 @@ impl Recorder {
     /// 默认 → 断开 stdin → 允许弹控制台 → 换成 ffmpeg 副本运行。
     /// 只有 ffmpeg 明确报出错误（参数/设备/目录问题）才立刻放弃 —— 那种重试也没用。
     fn start(ffmpeg: &Path, output: &Path, cfg: &RecordConfig) -> Result<Self, String> {
+        Self::start_with_args(ffmpeg, output, ffmpeg_args(cfg, output), false)
+    }
+
+    fn start_camera(
+        ffmpeg: &Path,
+        output: &Path,
+        camera: &CameraOverlay,
+        crf: u32,
+    ) -> Result<Self, String> {
+        Self::start_with_args(ffmpeg, output, camera_args(camera, crf, output), true)
+    }
+
+    fn start_with_args(
+        ffmpeg: &Path,
+        output: &Path,
+        base_args: Vec<String>,
+        preview_pipe: bool,
+    ) -> Result<Self, String> {
         if let Some(parent) = output.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
-        let base_args = ffmpeg_args(cfg, output);
         let cmdline = format!("{} {}", ffmpeg.display(), base_args.join(" "));
 
         // 策略阶梯：每种方式最多重试 2 次（第一次失败后短暂退避）
@@ -300,7 +533,7 @@ impl Recorder {
                     exe.display(),
                     args.join(" ")
                 ));
-                match Self::start_once(&exe, output, cfg, &args, &cmdline, mode) {
+                match Self::start_once(&exe, output, &args, &cmdline, mode, preview_pipe) {
                     Ok(r) => return Ok(r),
                     Err(e) => {
                         let transient = e.starts_with("TRANSIENT:");
@@ -321,10 +554,7 @@ impl Recorder {
                 }
             }
         }
-        Err(format!(
-            "{last_err}\n（已尝试：{}）",
-            tried.join("、")
-        ))
+        Err(format!("{last_err}\n（已尝试：{}）", tried.join("、")))
     }
 
     fn stop(mut self) -> Result<PathBuf, String> {
@@ -350,11 +580,18 @@ impl Recorder {
                         started.elapsed().as_millis()
                     ));
                     if !status.success() {
+                        // 进程已退出，stdout 随之关闭：等预览读取线程收尾
+                        if let Some(r) = self.reader.take() {
+                            let _ = r.join();
+                        }
                         return Err(format!(
                             "FFmpeg 录制进程异常退出（{}）：{}",
                             status,
                             last_error_line(&err)
                         ));
+                    }
+                    if let Some(r) = self.reader.take() {
+                        let _ = r.join();
                     }
                     return Ok(self.path);
                 }
@@ -369,23 +606,65 @@ impl Recorder {
             .stderr(Stdio::null())
             .spawn();
         let _ = self.child.wait();
+        if let Some(r) = self.reader.take() {
+            let _ = r.join();
+        }
         // 超时强制结束后仍返回已写入的分段，交由最终 concat 尽量保住录制内容。
         eprintln!("[record] ffmpeg stop timeout, pid={pid}, segment may be incomplete");
         Ok(self.path)
     }
 }
 
-fn segment_path(output: &Path, index: usize) -> PathBuf {
-    let stem = output
+/// 由「最终文件路径」派生的分段路径：dir/mic.m4a → dir/mic-part1.m4a
+fn media_segment_path(final_path: &Path, index: usize) -> PathBuf {
+    let stem = final_path
         .file_stem()
         .and_then(|s| s.to_str())
         .unwrap_or("recording");
-    let ext = output
+    let ext = final_path
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("mp4");
-    let parent = output.parent().unwrap_or_else(|| Path::new("."));
+    let parent = final_path.parent().unwrap_or_else(|| Path::new("."));
     parent.join(format!("{stem}-part{index}.{ext}"))
+}
+
+fn segment_path(output: &Path, index: usize) -> PathBuf {
+    media_segment_path(output, index)
+}
+
+/// 摄像头轨最终文件：与屏幕轨同目录的 camera.mp4
+pub(crate) fn camera_output_path(output: &Path) -> PathBuf {
+    output
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("camera.mp4")
+}
+
+pub(crate) fn camera_meta_path(output: &Path) -> PathBuf {
+    let mut path = output.as_os_str().to_os_string();
+    path.push(".camera.json");
+    PathBuf::from(path)
+}
+
+fn camera_segment_path(output: &Path, index: usize) -> PathBuf {
+    media_segment_path(&camera_output_path(output), index)
+}
+
+/// 独立音频轨最终文件：dir/mic.m4a、dir/system.m4a
+pub(crate) fn audio_output_path(output: &Path, kind: &str) -> PathBuf {
+    output
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join(format!("{kind}.m4a"))
+}
+
+/// 项目工程文件：dir/project.recordly
+pub(crate) fn project_file_path(output: &Path) -> PathBuf {
+    output
+        .parent()
+        .unwrap_or_else(|| Path::new("."))
+        .join("project.recordly")
 }
 
 fn concat_segments(ffmpeg: &Path, segments: &[PathBuf], output: &Path) -> Result<(), String> {
@@ -399,10 +678,7 @@ fn concat_segments(ffmpeg: &Path, segments: &[PathBuf], output: &Path) -> Result
     ));
     let mut list = String::new();
     for p in segments {
-        let escaped = p
-            .to_string_lossy()
-            .replace('\\', "/")
-            .replace("'", "\\'");
+        let escaped = p.to_string_lossy().replace('\\', "/").replace("'", "\\'");
         list.push_str(&format!("file '{escaped}'\n"));
     }
     std::fs::write(&list_file, list).map_err(|e| format!("写入拼接清单失败：{e}"))?;
@@ -426,10 +702,7 @@ fn concat_segments(ffmpeg: &Path, segments: &[PathBuf], output: &Path) -> Result
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     no_window(&mut cmd);
-    let copied = cmd
-        .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+    let copied = cmd.output().map(|o| o.status.success()).unwrap_or(false);
     if copied {
         let _ = std::fs::remove_file(&list_file);
         return Ok(());
@@ -465,9 +738,7 @@ fn concat_segments(ffmpeg: &Path, segments: &[PathBuf], output: &Path) -> Result
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     no_window(&mut cmd);
-    let out = cmd
-        .output()
-        .map_err(|e| format!("拼接录制分段失败：{e}"))?;
+    let out = cmd.output().map_err(|e| format!("拼接录制分段失败：{e}"))?;
     let _ = std::fs::remove_file(&list_file);
     if out.status.success() {
         Ok(())
@@ -479,28 +750,233 @@ fn concat_segments(ffmpeg: &Path, segments: &[PathBuf], output: &Path) -> Result
     }
 }
 
+/// 视频轨收尾：单段直接改名，多段按 concat 拼接
+fn finalize_video_track(ffmpeg: &Path, segments: &[PathBuf], output: &Path) -> Result<(), String> {
+    finalize_track(ffmpeg, segments, output, false)
+}
+
+/// 音频轨收尾：单段直接改名，多段重编码拼接（aac 流拷贝偶发不兼容）
+fn finalize_audio_track(ffmpeg: &Path, segments: &[PathBuf], output: &Path) -> Result<(), String> {
+    finalize_track(ffmpeg, segments, output, true)
+}
+
+fn finalize_track(
+    ffmpeg: &Path,
+    segments: &[PathBuf],
+    output: &Path,
+    audio_only: bool,
+) -> Result<(), String> {
+    if segments.is_empty() {
+        return Err("没有可收尾的录制分段".to_owned());
+    }
+    if segments.len() == 1 {
+        if segments[0] != output {
+            if output.exists() {
+                let _ = std::fs::remove_file(output);
+            }
+            std::fs::rename(&segments[0], output).map_err(|e| format!("保存录制文件失败：{e}"))?;
+        }
+        return Ok(());
+    }
+    if audio_only {
+        concat_audio(ffmpeg, segments, output)
+    } else {
+        concat_segments(ffmpeg, segments, output)
+    }
+}
+
+/// 音频分段拼接（m4a）：统一重编码为 aac，避免分段元数据差异导致流拷贝失败
+fn concat_audio(ffmpeg: &Path, segments: &[PathBuf], output: &Path) -> Result<(), String> {
+    let list_file = cache_dir().join(format!(
+        "concat_audio_{}_{}.txt",
+        std::process::id(),
+        chrono::Local::now().format("%Y%m%d%H%M%S%f")
+    ));
+    let mut list = String::new();
+    for p in segments {
+        let escaped = p.to_string_lossy().replace('\\', "/").replace("'", "\\'");
+        list.push_str(&format!("file '{escaped}'\n"));
+    }
+    std::fs::write(&list_file, list).map_err(|e| format!("写入音频拼接清单失败：{e}"))?;
+    let mut cmd = Command::new(ffmpeg);
+    cmd.arg("-y")
+        .arg("-hide_banner")
+        .arg("-loglevel")
+        .arg("error")
+        .arg("-f")
+        .arg("concat")
+        .arg("-safe")
+        .arg("0")
+        .arg("-i")
+        .arg(&list_file)
+        .arg("-vn")
+        .arg("-c:a")
+        .arg("aac")
+        .arg("-b:a")
+        .arg("128k")
+        .arg("-ar")
+        .arg("48000")
+        .arg("-movflags")
+        .arg("+faststart")
+        .arg(output)
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    no_window(&mut cmd);
+    let out = cmd.output().map_err(|e| format!("拼接音频分段失败：{e}"))?;
+    let _ = std::fs::remove_file(&list_file);
+    if out.status.success() {
+        Ok(())
+    } else {
+        Err(format!(
+            "拼接音频分段失败：{}",
+            String::from_utf8_lossy(&out.stderr).trim()
+        ))
+    }
+}
+
+fn finalize_camera_track(
+    ffmpeg: &Path,
+    segments: &[PathBuf],
+    output: &Path,
+    camera: &CameraOverlay,
+) -> Result<PathBuf, String> {
+    if segments.is_empty() {
+        return Err("摄像头已开启，但没有生成任何摄像头分段".to_owned());
+    }
+    let camera_output = camera_output_path(output);
+    if segments.len() == 1 {
+        if camera_output.exists() {
+            let _ = std::fs::remove_file(&camera_output);
+        }
+        std::fs::rename(&segments[0], &camera_output)
+            .map_err(|e| format!("保存摄像头视频失败：{e}"))?;
+    } else {
+        concat_segments(ffmpeg, segments, &camera_output)?;
+        for path in segments {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+
+    // 不只检查进程退出码：必须能真实解出至少一帧，避免静默生成无摄像头成片。
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-hide_banner", "-loglevel", "error", "-i"])
+        .arg(&camera_output)
+        .args(["-map", "0:v:0", "-frames:v", "1", "-f", "null", "-"])
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    no_window(&mut cmd);
+    let valid = cmd
+        .output()
+        .map_err(|e| format!("校验摄像头视频失败：{e}"))?;
+    let valid_size = std::fs::metadata(&camera_output)
+        .map(|m| m.len() > 0)
+        .unwrap_or(false);
+    if !valid.status.success() || !valid_size {
+        let _ = std::fs::remove_file(&camera_output);
+        return Err(format!(
+            "摄像头录制没有产生有效画面：{}",
+            last_error_line(&String::from_utf8_lossy(&valid.stderr))
+        ));
+    }
+
+    let meta = serde_json::json!({
+        "position": camera.position,
+        "shape": camera.shape,
+        "scale": camera.scale,
+    });
+    let data =
+        serde_json::to_vec_pretty(&meta).map_err(|e| format!("序列化摄像头位置失败：{e}"))?;
+    std::fs::write(camera_meta_path(output), data)
+        .map_err(|e| format!("保存摄像头位置失败：{e}"))?;
+    Ok(camera_output)
+}
+
 impl RecordingSession {
-    pub(crate) fn start(ffmpeg: &Path, cfg: RecordConfig, output: PathBuf) -> Result<Self, String> {
+    pub(crate) fn start(
+        ffmpeg: &Path,
+        cfg: RecordConfig,
+        output: PathBuf,
+    ) -> Result<Self, String> {
         if let Some(parent) = output.parent() {
             let _ = std::fs::create_dir_all(parent);
         }
         let first = segment_path(&output, 1);
-        let recorder = Recorder::start(ffmpeg, &first, &cfg)?;
+        // 先起音频与摄像头，最后起屏幕：任何一路失败都清理已启动进程并报告错误。
+        let mut audio_tracks: Vec<AudioTrack> = Vec::new();
+        for (kind, device) in [
+            ("mic", cfg.mic_device.clone()),
+            ("system", cfg.system_audio_device.clone()),
+        ] {
+            let Some(device) = device.filter(|d| !d.trim().is_empty()) else {
+                continue;
+            };
+            let path = audio_output_path(&output, kind);
+            match AudioRecorder::start(ffmpeg, &device, &media_segment_path(&path, 1)) {
+                Ok(active) => audio_tracks.push(AudioTrack {
+                    kind,
+                    device,
+                    path,
+                    segments: Vec::new(),
+                    active: Some(active),
+                }),
+                Err(e) => {
+                    for t in &mut audio_tracks {
+                        if let Some(a) = t.active.take() {
+                            let _ = std::fs::remove_file(a.stop());
+                        }
+                    }
+                    return Err(e);
+                }
+            }
+        }
+        let camera_active = match cfg.camera.clone() {
+            Some(camera) => match Recorder::start_camera(
+                ffmpeg,
+                &camera_segment_path(&output, 1),
+                &camera,
+                cfg.crf,
+            ) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    for t in &mut audio_tracks {
+                        if let Some(a) = t.active.take() {
+                            let _ = std::fs::remove_file(a.stop());
+                        }
+                    }
+                    return Err(format!("摄像头录制启动失败：{e}"));
+                }
+            },
+            None => None,
+        };
+        let recorder = match Recorder::start(ffmpeg, &first, &cfg) {
+            Ok(r) => r,
+            Err(e) => {
+                if let Some(c) = camera_active {
+                    let _ = std::fs::remove_file(
+                        c.stop().unwrap_or_else(|_| camera_segment_path(&output, 1)),
+                    );
+                }
+                for t in &mut audio_tracks {
+                    if let Some(a) = t.active.take() {
+                        let _ = std::fs::remove_file(a.stop());
+                    }
+                }
+                return Err(e);
+            }
+        };
         let clock = cursor::SessionClock::new();
-        let sampler = cursor::SamplerHandle::start(
-            clock.clone(),
-            cfg.origin_x,
-            cfg.origin_y,
-            match &cfg.mode {
-                RecordMode::Screen { w, .. } => *w,
-            },
-            match &cfg.mode {
-                RecordMode::Screen { h, .. } => *h,
-            },
-        );
+        let (cap_w, cap_h) = match &cfg.mode {
+            RecordMode::Screen { w, h, .. } => (*w, *h),
+            RecordMode::Window { w, h, .. } => (*w, *h),
+        };
+        let sampler =
+            cursor::SamplerHandle::start(clock.clone(), cfg.origin_x, cfg.origin_y, cap_w, cap_h);
         Ok(Self {
             active: Some(recorder),
+            camera_active,
+            audio_tracks,
             segments: Vec::new(),
+            camera_segments: Vec::new(),
             clock,
             sampler: Some(sampler),
             cfg,
@@ -520,8 +996,24 @@ impl RecordingSession {
             .active
             .take()
             .ok_or_else(|| "当前没有进行中的录制".to_owned())?;
+        for t in &mut self.audio_tracks {
+            if let Some(a) = t.active.take() {
+                t.segments.push(a.stop());
+            }
+        }
+        let mut camera_error = None;
+        if let Some(camera) = self.camera_active.take() {
+            let fallback = camera.path.clone();
+            match camera.stop() {
+                Ok(path) => self.camera_segments.push(path),
+                Err(e) => {
+                    self.camera_segments.push(fallback);
+                    camera_error = Some(format!("摄像头分段收尾失败：{e}"));
+                }
+            }
+        }
         let fallback = rec.path.clone();
-        let result = match rec.stop() {
+        let mut result = match rec.stop() {
             Ok(path) => {
                 self.segments.push(path);
                 Ok(())
@@ -531,6 +1023,12 @@ impl RecordingSession {
                 Err(e)
             }
         };
+        if let Some(e) = camera_error {
+            result = match result {
+                Ok(()) => Err(e),
+                Err(screen) => Err(format!("{screen}\n{e}")),
+            };
+        }
         self.clock.pause();
         result
     }
@@ -541,7 +1039,60 @@ impl RecordingSession {
         }
         let index = self.segments.len() + 1;
         let path = segment_path(&self.output, index);
-        let rec = Recorder::start(ffmpeg, &path, &self.cfg)?;
+        // 各音频轨重新拉起新分段；任一路失败都要回滚已启动的进程
+        let mut tracks = std::mem::take(&mut self.audio_tracks);
+        for t in tracks.iter_mut() {
+            match AudioRecorder::start(ffmpeg, &t.device, &media_segment_path(&t.path, index)) {
+                Ok(a) => t.active = Some(a),
+                Err(e) => {
+                    for started in tracks.iter_mut() {
+                        if let Some(a) = started.active.take() {
+                            let _ = std::fs::remove_file(a.stop());
+                        }
+                    }
+                    self.audio_tracks = tracks;
+                    return Err(format!("音频恢复录制失败：{e}"));
+                }
+            }
+        }
+        self.audio_tracks = tracks;
+        let camera_active = match self.cfg.camera.clone() {
+            Some(camera) => match Recorder::start_camera(
+                ffmpeg,
+                &camera_segment_path(&self.output, index),
+                &camera,
+                self.cfg.crf,
+            ) {
+                Ok(r) => Some(r),
+                Err(e) => {
+                    for t in &mut self.audio_tracks {
+                        if let Some(a) = t.active.take() {
+                            let _ = std::fs::remove_file(a.stop());
+                        }
+                    }
+                    return Err(format!("摄像头恢复录制失败：{e}"));
+                }
+            },
+            None => None,
+        };
+        let rec = match Recorder::start(ffmpeg, &path, &self.cfg) {
+            Ok(r) => r,
+            Err(e) => {
+                if let Some(c) = camera_active {
+                    let _ = std::fs::remove_file(
+                        c.stop()
+                            .unwrap_or_else(|_| camera_segment_path(&self.output, index)),
+                    );
+                }
+                for t in &mut self.audio_tracks {
+                    if let Some(a) = t.active.take() {
+                        let _ = std::fs::remove_file(a.stop());
+                    }
+                }
+                return Err(e);
+            }
+        };
+        self.camera_active = camera_active;
         self.active = Some(rec);
         self.clock.resume();
         Ok(())
@@ -557,8 +1108,30 @@ impl RecordingSession {
 
     pub(crate) fn finish(mut self, ffmpeg: &Path) -> Result<PathBuf, String> {
         let meta_arc = self.stop_sampler_meta();
-        let mut segments = self.segments;
-        if let Some(rec) = self.active {
+        let elapsed_ms = self.clock.elapsed_ms();
+        // 1. 停独立音频轨（每轨收尾为独立 m4a）
+        let mut tracks = std::mem::take(&mut self.audio_tracks);
+        for t in tracks.iter_mut() {
+            if let Some(a) = t.active.take() {
+                t.segments.push(a.stop());
+            }
+        }
+        // 2. 停摄像头
+        let mut camera_segments = std::mem::take(&mut self.camera_segments);
+        let mut camera_error = None;
+        if let Some(camera) = self.camera_active.take() {
+            let fallback = camera.path.clone();
+            match camera.stop() {
+                Ok(path) => camera_segments.push(path),
+                Err(e) => {
+                    camera_segments.push(fallback);
+                    camera_error = Some(format!("摄像头录制收尾失败：{e}"));
+                }
+            }
+        }
+        // 3. 停屏幕
+        let mut segments = std::mem::take(&mut self.segments);
+        if let Some(rec) = self.active.take() {
             let fallback = rec.path.clone();
             match rec.stop() {
                 Ok(path) => segments.push(path),
@@ -568,51 +1141,108 @@ impl RecordingSession {
                 }
             }
         }
+        if let Some(e) = camera_error {
+            return Err(e);
+        }
         if segments.is_empty() {
             return Err("录制会话没有生成任何分段".to_owned());
         }
-        if segments.len() == 1 {
-            if segments[0] != self.output {
-                if self.output.exists() {
-                    let _ = std::fs::remove_file(&self.output);
-                }
-                std::fs::rename(&segments[0], &self.output)
-                    .map_err(|e| format!("保存录制文件失败：{e}"))?;
-            }
-        } else {
-            concat_segments(ffmpeg, &segments, &self.output)?;
-            for p in segments {
+        // 4. 屏幕轨拼接（纯画面，无音频）
+        finalize_video_track(ffmpeg, &segments, &self.output)?;
+        for p in &segments {
+            if *p != self.output {
                 let _ = std::fs::remove_file(p);
             }
         }
+        // 5. 摄像头轨
+        let camera_file = if let Some(camera) = self.cfg.camera.as_ref() {
+            Some(finalize_camera_track(
+                ffmpeg,
+                &camera_segments,
+                &self.output,
+                camera,
+            )?)
+        } else {
+            None
+        };
+        // 6. 独立音频轨：逐条拼接，失败只影响该轨（不拖垮整段录制）
+        let mut audio_files: Vec<(String, PathBuf)> = Vec::new();
+        for t in tracks.iter_mut() {
+            match finalize_audio_track(ffmpeg, &t.segments, &t.path) {
+                Ok(()) => audio_files.push((t.kind.to_owned(), t.path.clone())),
+                Err(e) => boot_log(&format!("audio track {} finalize failed: {e}", t.kind)),
+            }
+            for p in &t.segments {
+                if *p != t.path {
+                    let _ = std::fs::remove_file(p);
+                }
+            }
+        }
+        // 7. 鼠标轨迹/点击 sidecar
         if let Some(m) = meta_arc {
             let meta = m.lock().unwrap();
             if let Err(e) = cursor::save_meta(&self.output, &meta) {
                 boot_log(&format!("save cursor meta failed: {e}"));
             }
         }
+        // 8. 写项目工程文件：屏幕 + 摄像头 + 独立音轨 + 光标轨迹合成一个项目
+        let dir = self.output.parent().unwrap_or_else(|| Path::new("."));
+        crate::project::write_recording_project(
+            dir,
+            &self.output,
+            camera_file.as_deref(),
+            &audio_files,
+            elapsed_ms,
+        )?;
         Ok(self.output)
     }
 
     /// 对齐原版 discardRecording：停止当前分段并删除所有未归档文件，不生成素材。
     pub(crate) fn discard(mut self) -> Result<(), String> {
         self.stop_sampler_meta();
-        let mut segments = self.segments;
-        if let Some(rec) = self.active {
-            let fallback = rec.path.clone();
-            match rec.stop() {
-                Ok(path) => segments.push(path),
-                Err(e) => {
-                    let _ = std::fs::remove_file(&fallback);
-                    return Err(e);
-                }
+        let mut tracks = std::mem::take(&mut self.audio_tracks);
+        for t in tracks.iter_mut() {
+            if let Some(a) = t.active.take() {
+                t.segments.push(a.stop());
             }
         }
-        for p in segments {
+        let mut segments = std::mem::take(&mut self.segments);
+        let mut camera_segments = std::mem::take(&mut self.camera_segments);
+        let mut error = None;
+        if let Some(camera) = self.camera_active.take() {
+            match camera.stop() {
+                Ok(path) => camera_segments.push(path),
+                Err(e) => error = Some(format!("摄像头录制停止失败：{e}")),
+            }
+        }
+        if let Some(rec) = self.active.take() {
+            match rec.stop() {
+                Ok(path) => segments.push(path),
+                Err(e) => error = Some(e),
+            }
+        }
+        for p in segments.into_iter().chain(camera_segments) {
             let _ = std::fs::remove_file(p);
         }
+        for t in &tracks {
+            for p in &t.segments {
+                let _ = std::fs::remove_file(p);
+            }
+            let _ = std::fs::remove_file(&t.path);
+        }
         let _ = std::fs::remove_file(&self.output);
+        let _ = std::fs::remove_file(camera_output_path(&self.output));
+        let _ = std::fs::remove_file(camera_meta_path(&self.output));
         let _ = std::fs::remove_file(cursor::cursor_meta_path(&self.output));
-        Ok(())
+        let _ = std::fs::remove_file(project_file_path(&self.output));
+        let _ = std::fs::remove_file(crate::project::recording_meta_path(&self.output));
+        // 目录空了就一并删掉，避免留下空项目文件夹
+        if let Some(dir) = self.output.parent() {
+            let _ = std::fs::remove_dir(dir);
+        }
+        match error {
+            Some(e) => Err(e),
+            None => Ok(()),
+        }
     }
 }

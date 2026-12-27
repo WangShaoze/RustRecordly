@@ -1,19 +1,39 @@
 <script setup>
 import AppIcon from '../AppIcon.vue'
-import { selectedClipId, selectedClip, canUndo, canRedo } from '../../stores/editor.js'
+import { selectedClipId, selectedClip, selectedMediaClipId, selectedMediaClip, canUndo, canRedo } from '../../stores/editor.js'
 import { selectedOverlayId } from '../../stores/overlays.js'
 
 const props = defineProps({ controller: { type: Object, required: true } })
 const {
   zoom, rulerTicks, tickSize, tracks, trackVisible, trackLocked, toggleTrackMute,
+  selectedTrackId, selectTrack, addMediaTrack, removeMediaTrack, toggleMediaTrackFlag,
   onTrimDragStart, playheadPct,
   selectedOverlay, timelineTotal, seekToTime, doSplit, doDelete, addZoomSegment,
-  regenerateAutoZooms, doUndo, doRedo, selectClip, selectOverlay,
+  regenerateAutoZooms, doUndo, doRedo, selectClip, selectMediaClip, selectOverlay,
 } = props.controller
 
 // 解构得到的是 ref 本身，显式切换值，避免模板内对 const 绑定赋值
-function toggleTrackVisible() { trackVisible.value = !trackVisible.value }
-function toggleTrackLocked() { trackLocked.value = !trackLocked.value }
+function isMediaTrack(track) { return track.kind === 'camera' || track.kind === 'audio' }
+function trackIsVisible(track) { return isMediaTrack(track) ? track.visible : trackVisible.value }
+function trackIsLocked(track) { return isMediaTrack(track) ? track.locked : trackLocked.value }
+function toggleTrackVisible(track) {
+  if (isMediaTrack(track)) toggleMediaTrackFlag(track.id, 'visible')
+  else trackVisible.value = !trackVisible.value
+}
+function toggleTrackLocked(track) {
+  if (isMediaTrack(track)) toggleMediaTrackFlag(track.id, 'locked')
+  else trackLocked.value = !trackLocked.value
+}
+function onToggleMute(track) {
+  if (isMediaTrack(track)) toggleMediaTrackFlag(track.id, 'muted')
+  else if (track.kind === 'video') toggleTrackMute()
+}
+function onClipClick(track, clip) {
+  if (trackIsLocked(track)) return
+  if (track.kind === 'video') selectClip(clip.id)
+  else if (isMediaTrack(track)) selectMediaClip(clip.id)
+  else selectOverlay(clip.id)
+}
 
 function seek(e) {
   const el = e.currentTarget.querySelector('.timeline-scroll') || e.currentTarget
@@ -27,8 +47,8 @@ function seek(e) {
   <div class="timeline">
     <div class="timeline-toolbar">
       <div class="tl-left">
-        <button class="icon-btn sm" title="在播放头处分割 (S)" :disabled="!selectedClip" @click="doSplit"><AppIcon name="scissors" :size="15" /></button>
-        <button class="icon-btn sm" title="删除选中 (Delete)" :disabled="!selectedClip && !selectedOverlay" @click="doDelete"><AppIcon name="trash" :size="14" /></button>
+        <button class="icon-btn sm" title="在播放头处分割 (S)" :disabled="!selectedClip && (!selectedMediaClip || !!selectedMediaClip.screenClipId)" @click="doSplit"><AppIcon name="scissors" :size="15" /></button>
+        <button class="icon-btn sm" title="删除选中 (Delete)" :disabled="!selectedClip && !selectedMediaClip && !selectedOverlay" @click="doDelete"><AppIcon name="trash" :size="14" /></button>
         <button class="icon-btn sm" title="添加缩放片段（以当前光标为焦点）" @click="addZoomSegment"><AppIcon name="zoomIn" :size="15" /></button>
         <button class="icon-btn sm auto-zoom-tl-btn" title="按鼠标点击位置自动生成缩放片段" @click="regenerateAutoZooms(true)"><AppIcon name="cursorArrow" :size="15" /></button>
         <span class="toolbar-divider"></span>
@@ -47,13 +67,15 @@ function seek(e) {
     <div class="timeline-body">
       <div class="track-labels">
         <div class="ruler-spacer font-data">轨道</div>
-        <div v-for="t in tracks" :key="t.id" class="track-label" :class="t.kind">
-          <span class="track-color" :style="{ background: `var(--track-${t.kind === 'scene' || t.kind === 'zoom' ? 'effect' : t.kind === 'camera' ? 'camera' : t.kind === 'caption' ? 'caption' : t.kind === 'audio' ? 'audio' : 'video'})` }"></span>
+        <div v-for="t in tracks" :key="t.id" class="track-label" :class="[t.kind, { 'track-selected': selectedTrackId === t.id }]" @click="selectTrack(t.id)">
+          <span class="track-color" :style="{ background: `var(--track-${t.kind === 'scene' || t.kind === 'zoom' ? 'effect' : t.kind})` }"></span>
           <span class="track-name">{{ t.name }}</span>
           <span class="track-toggles">
-            <button class="mini-toggle" :class="{ on: trackVisible }" :title="trackVisible ? '隐藏轨道' : '显示轨道'" @click="toggleTrackVisible"><AppIcon name="image" :size="12" /></button>
-            <button class="mini-toggle on" title="轨道静音/取消" @click="toggleTrackMute"><AppIcon name="volume" :size="12" /></button>
-            <button class="mini-toggle" :class="{ on: trackLocked }" :title="trackLocked ? '解锁轨道' : '锁定轨道'" @click="toggleTrackLocked"><AppIcon name="editor" :size="12" /></button>
+            <button class="mini-toggle" :class="{ on: trackIsVisible(t) }" :title="trackIsVisible(t) ? '隐藏轨道' : '显示轨道'" @click.stop="toggleTrackVisible(t)"><AppIcon name="image" :size="12" /></button>
+            <button v-if="t.kind === 'video' || t.kind === 'audio'" class="mini-toggle" :class="{ on: !t.muted }" title="轨道静音/取消" @click.stop="onToggleMute(t)"><AppIcon name="volume" :size="12" /></button>
+            <button class="mini-toggle" :class="{ on: trackIsLocked(t) }" :title="trackIsLocked(t) ? '解锁轨道' : '锁定轨道'" @click.stop="toggleTrackLocked(t)"><AppIcon name="editor" :size="12" /></button>
+            <button v-if="isMediaTrack(t)" class="mini-toggle on" :title="`添加${t.kind === 'camera' ? '摄像头' : '音频'}轨`" @click.stop="addMediaTrack(t.kind)"><AppIcon name="plus" :size="12" /></button>
+            <button v-if="isMediaTrack(t)" class="mini-toggle" :disabled="!t.removable" title="删除此轨（至少保留一条）" @click.stop="removeMediaTrack(t.id)"><AppIcon name="minus" :size="12" /></button>
           </span>
         </div>
       </div>
@@ -66,11 +88,11 @@ function seek(e) {
           <div class="tracks-lanes">
             <div v-for="t in tracks" :key="t.id" class="track-lane">
               <div v-for="c in t.clips" :key="c.id" class="clip"
-                :class="{ selected: selectedClipId === c.id || selectedOverlayId === c.id, 'no-label': c.width < 6 }"
-                :style="{ left: c.start + '%', width: c.width + '%', background: c.color, opacity: trackVisible ? 1 : 0.25 }"
-                @click.stop="t.kind === 'video' ? (!trackLocked && selectClip(c.id)) : selectOverlay(c.id)">
+                :class="{ selected: selectedClipId === c.id || selectedMediaClipId === c.id || selectedOverlayId === c.id, 'no-label': c.width < 6 }"
+                :style="{ left: c.start + '%', width: c.width + '%', background: c.color, opacity: trackIsVisible(t) ? 1 : 0.25 }"
+                @click.stop="onClipClick(t, c)">
                 <span class="clip-label">{{ c.label }}</span>
-                <template v-if="t.kind === 'video' && !trackLocked">
+                <template v-if="(t.kind === 'video' || isMediaTrack(t)) && !c.linked && !trackIsLocked(t)">
                   <span class="clip-handle left" title="拖动裁剪入点" @pointerdown.stop.prevent="onTrimDragStart($event, c, 'start')"></span>
                   <span class="clip-handle right" title="拖动裁剪出点" @pointerdown.stop.prevent="onTrimDragStart($event, c, 'end')"></span>
                 </template>
@@ -101,7 +123,9 @@ function seek(e) {
 .timeline-body { flex: 1; display: flex; min-height: 0; overflow: hidden; }
 .track-labels { width: clamp(150px, 12vw, 178px); flex: 0 0 clamp(150px, 12vw, 178px); border-right: 1px solid var(--border-color); background: var(--surface-panel-2); overflow: hidden; display: flex; flex-direction: column; }
 .ruler-spacer { height: 26px; flex: 0 0 26px; display: flex; align-items: center; padding-left: 10px; font-size: 9px; color: var(--text-muted); border-bottom: 1px solid var(--border-color); }
-.track-label { flex: 1 1 0; min-height: 26px; display: flex; align-items: center; gap: 5px; padding: 0 7px; border-bottom: 1px solid var(--border-color); }
+.track-label { flex: 1 1 0; min-height: 26px; display: flex; align-items: center; gap: 5px; padding: 0 7px; border-bottom: 1px solid var(--border-color); cursor: pointer; }
+.track-label.track-selected { background: var(--surface-active); }
+.track-label .mini-toggle:disabled { opacity: .18; cursor: not-allowed; }
 .track-color { width: 3px; height: 18px; border-radius: 2px; flex: 0 0 auto; }
 .track-name { flex: 1; font-size: 10px; color: var(--text-base); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .track-toggles { display: flex; gap: 1px; flex: 0 0 auto; }

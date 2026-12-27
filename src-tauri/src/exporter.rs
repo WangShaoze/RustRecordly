@@ -25,7 +25,51 @@ pub(crate) struct Clip {
     pub(crate) volume: f64,
 }
 
-fn default_volume() -> f64 { 1.0 }
+fn default_volume() -> f64 {
+    1.0
+}
+fn default_camera_position() -> String {
+    "bottomRight".to_owned()
+}
+fn default_camera_shape() -> String {
+    "round".to_owned()
+}
+fn default_camera_scale() -> f64 {
+    1.0
+}
+fn default_visible() -> bool {
+    true
+}
+
+/// 独立摄像头/音频轨片段。timeline_start 是相对整条录屏时间轴的输出秒数。
+#[derive(Serialize, Clone, serde::Deserialize)]
+pub(crate) struct MediaClip {
+    pub(crate) id: String,
+    pub(crate) path: String,
+    pub(crate) kind: String,
+    pub(crate) trim_start: f64,
+    pub(crate) trim_end: f64,
+    pub(crate) speed: f64,
+    pub(crate) timeline_start: f64,
+    #[serde(default = "default_camera_position")]
+    pub(crate) position: String,
+    #[serde(default = "default_camera_shape")]
+    pub(crate) shape: String,
+    #[serde(default = "default_camera_scale")]
+    pub(crate) scale: f64,
+    #[serde(default)]
+    pub(crate) muted: bool,
+    #[serde(default = "default_volume")]
+    pub(crate) volume: f64,
+    #[serde(default = "default_visible")]
+    pub(crate) visible: bool,
+}
+
+impl MediaClip {
+    fn output_duration(&self) -> f64 {
+        (self.trim_end - self.trim_start).max(0.0) / self.speed.max(0.01)
+    }
+}
 
 /// 字幕/标注叠加项：前端把内容渲染成透明 PNG，后端按输出时间区间 overlay
 #[derive(Serialize, Clone, serde::Deserialize)]
@@ -67,6 +111,9 @@ pub(crate) struct ExportSettings {
     pub(crate) background_image: Option<String>,
     #[serde(default)]
     pub(crate) cursor: Option<cursor::CursorRenderConfig>,
+    /// None 兼容旧项目；Some 表示屏幕原声已拆到独立音频轨，避免重复混音。
+    #[serde(default)]
+    pub(crate) media_clips: Option<Vec<MediaClip>>,
 }
 
 fn even(v: i64) -> i64 {
@@ -80,6 +127,39 @@ fn safe_color(input: &str) -> String {
     } else {
         "0xdbe7ff".to_owned()
     }
+}
+
+fn atempo_volume(speed: f64, volume: f64) -> String {
+    let mut chain = String::new();
+    let mut remaining = speed.clamp(0.1, 16.0);
+    while remaining > 2.0 {
+        chain.push_str("atempo=2.0,");
+        remaining /= 2.0;
+    }
+    while remaining < 0.5 {
+        chain.push_str("atempo=0.5,");
+        remaining /= 0.5;
+    }
+    if (remaining - 1.0).abs() > 0.001 {
+        chain.push_str(&format!("atempo={remaining:.6},"));
+    }
+    let vol = volume.clamp(0.0, 4.0);
+    if (vol - 1.0).abs() > 0.001 {
+        chain.push_str(&format!("volume={vol:.4},"));
+    }
+    chain
+}
+
+fn camera_shape_filter(shape: &str, radius: i64) -> String {
+    let alpha = match shape {
+        "circle" => "if(lte(hypot(X-W/2,Y-H/2),min(W,H)/2),255,0)".to_owned(),
+        "round" => {
+            let r = radius.max(2);
+            format!("if(lt(X,{r})*lt(Y,{r}),lte(hypot(X-{r},Y-{r}),{r}),if(gt(X,W-{r})*lt(Y,{r}),lte(hypot(X-(W-{r}),Y-{r}),{r}),if(lt(X,{r})*gt(Y,H-{r}),lte(hypot(X-{r},Y-(H-{r})),{r}),if(gt(X,W-{r})*gt(Y,H-{r}),lte(hypot(X-(W-{r}),Y-(H-{r})),{r}),255))))")
+        }
+        _ => "255".to_owned(),
+    };
+    format!("format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='{alpha}'")
 }
 
 #[tauri::command]
@@ -181,24 +261,55 @@ pub(crate) fn run_export_inner(
             .arg(&clip.path);
     }
 
-    // 叠加图（字幕/标注 PNG）作为附加输入，索引紧随片段之后
-    let overlay_base = clips.len();
+    // 独立摄像头/音频输入紧随录屏片段。无效文件不占索引，避免后续叠加输入错位。
+    let mut next_input = clips.len();
+    let mut valid_media: Vec<(usize, &MediaClip)> = Vec::new();
+    if let Some(media) = settings.media_clips.as_ref() {
+        for clip in media {
+            if !matches!(clip.kind.as_str(), "camera" | "audio")
+                || !clip.visible
+                || (clip.kind == "audio" && (is_gif || clip.muted))
+                || clip.output_duration() <= 0.01
+                || !Path::new(&clip.path).exists()
+            {
+                continue;
+            }
+            let idx = next_input;
+            next_input += 1;
+            cmd.arg("-ss")
+                .arg(clip.trim_start.max(0.0).to_string())
+                .arg("-t")
+                .arg((clip.trim_end - clip.trim_start).max(0.0).to_string())
+                .arg("-i")
+                .arg(&clip.path);
+            valid_media.push((idx, clip));
+        }
+    }
+
+    // 叠加图（字幕/标注 PNG）作为附加输入，索引紧随所有媒体之后。
     let mut valid_overlays: Vec<(usize, &OverlayItem)> = Vec::new();
-    for (j, ov) in settings.overlays.iter().enumerate() {
+    for ov in &settings.overlays {
         if Path::new(&ov.path).exists() {
+            let idx = next_input;
+            next_input += 1;
             cmd.arg("-i").arg(&ov.path);
-            valid_overlays.push((overlay_base + j, ov));
+            valid_overlays.push((idx, ov));
         }
     }
 
     // 背景图片作为叠加输入（铺满底板）
     let bg_image_idx = if let Some(img) = settings.background_image.as_ref() {
         if Path::new(img).exists() {
-            let idx = overlay_base + settings.overlays.len();
+            let idx = next_input;
+            next_input += 1;
             cmd.arg("-loop").arg("1").arg("-i").arg(img);
             Some(idx)
-        } else { None }
-    } else { None };
+        } else {
+            None
+        }
+    } else {
+        None
+    };
 
     let mut filters: Vec<String> = Vec::new();
     for (i, clip) in clips.iter().enumerate() {
@@ -213,7 +324,7 @@ pub(crate) fn run_export_inner(
     if !is_gif {
         for (i, clip) in clips.iter().enumerate() {
             let speed = clip.speed.clamp(0.1, 16.0) as f64;
-            if !has_audio[i] || clip.muted {
+            if settings.media_clips.is_some() || !has_audio[i] || clip.muted {
                 let dur = clip.output_duration();
                 filters.push(format!("anullsrc=r=48000:cl=stereo:d={dur:.3}[a{i}]"));
                 audio_labels.push(format!("[a{i}]"));
@@ -237,7 +348,11 @@ pub(crate) fn run_export_inner(
                     chain.push_str(&format!("volume={vol:.4},"));
                 }
                 let chain = chain.trim_end_matches(',');
-                let chain = if chain.is_empty() { String::new() } else { format!("{chain},") };
+                let chain = if chain.is_empty() {
+                    String::new()
+                } else {
+                    format!("{chain},")
+                };
                 filters.push(format!(
                     "[{i}:a]aformat=sample_rates=48000:channel_layouts=stereo,{chain}asetpts=PTS-STARTPTS[a{i}]"
                 ));
@@ -254,7 +369,7 @@ pub(crate) fn run_export_inner(
         "[vcat]".to_owned()
     };
 
-    let audio_label = if is_gif {
+    let mut audio_label = if is_gif {
         String::new()
     } else if clips.len() == 1 {
         audio_labels[0].clone()
@@ -263,6 +378,31 @@ pub(crate) fn run_export_inner(
         filters.push(format!("{labels}concat=n={}:v=0:a=1[acat]", clips.len()));
         "[acat]".to_owned()
     };
+
+    // 现代多轨项目以静音录屏为基轨，再混入所有独立音频，防止原声重复。
+    if !is_gif && settings.media_clips.is_some() {
+        let mut mix_labels = vec![audio_label.clone()];
+        for (media_idx, (input_idx, media)) in valid_media.iter().enumerate() {
+            if media.kind != "audio" || !probe_has_audio(ffmpeg, Path::new(&media.path)) {
+                continue;
+            }
+            let label = format!("[am{media_idx}]");
+            let chain = atempo_volume(media.speed, media.volume);
+            let delay = (media.timeline_start.max(0.0) * 1000.0).round() as i64;
+            filters.push(format!(
+                "[{input_idx}:a]aformat=sample_rates=48000:channel_layouts=stereo,{chain}asetpts=PTS-STARTPTS,adelay={delay}:all=1{label}"
+            ));
+            mix_labels.push(label);
+        }
+        if mix_labels.len() > 1 {
+            filters.push(format!(
+                "{}amix=inputs={}:duration=first:dropout_transition=0:normalize=0[amixed]",
+                mix_labels.join(""),
+                mix_labels.len()
+            ));
+            audio_label = "[amixed]".to_owned();
+        }
+    }
 
     // 圆角蒙版
     let fg_label = if settings.corner_radius > 0 {
@@ -328,8 +468,52 @@ pub(crate) fn run_export_inner(
         ));
     }
 
-    // 字幕/标注叠加：透明 PNG 按时间区间 overlay 到成品画面
+    // 摄像头在 zoom 和场景背景之后叠加，因此尺寸/位置不受录屏缩放影响。
     let mut composed = "[outv]".to_owned();
+    let mut has_camera_composite = false;
+    let mut camera_count = 0usize;
+    for (input_idx, media) in valid_media.iter().filter(|(_, m)| m.kind == "camera") {
+        let scale = media.scale.clamp(0.2, 3.0);
+        let cam_h = even((ih as f64 * 0.28 * scale).round() as i64).clamp(32, ih - 16);
+        let margin = (ih as f64 * 0.06).round() as i64;
+        let x = if media.position.ends_with("Left") {
+            (pad_x + margin).to_string()
+        } else if media.position.ends_with("Right") {
+            format!("{}-w", pad_x + iw - margin)
+        } else {
+            format!("{}+({}-w)/2", pad_x, iw)
+        };
+        let y = if media.position.starts_with("top") {
+            (pad_y + margin).to_string()
+        } else if media.position.starts_with("bottom") {
+            format!("{}-h", pad_y + ih - margin)
+        } else {
+            format!("{}+({}-h)/2", pad_y, ih)
+        };
+        let crop = if media.shape == "circle" {
+            "crop='min(iw,ih)':'min(ih,iw)',"
+        } else {
+            ""
+        };
+        let shape = camera_shape_filter(&media.shape, (cam_h as f64 * 0.14) as i64);
+        let camera_label = format!("[camera{camera_count}]");
+        let speed = media.speed.clamp(0.1, 16.0);
+        filters.push(format!(
+            "[{input_idx}:v]fps={fps},{crop}scale=-2:{cam_h},{shape},setpts=(PTS-STARTPTS)/{speed}+{:.6}/TB{camera_label}",
+            media.timeline_start.max(0.0)
+        ));
+        let out_label = format!("[camera_out{camera_count}]");
+        let start = media.timeline_start.max(0.0);
+        let end = start + media.output_duration();
+        filters.push(format!(
+            "{composed}{camera_label}overlay={x}:{y}:eof_action=pass:enable='between(t\\,{start:.3}\\,{end:.3})'{out_label}"
+        ));
+        composed = out_label;
+        camera_count += 1;
+        has_camera_composite = true;
+    }
+
+    // 字幕/标注叠加：透明 PNG 按时间区间 overlay 到成品画面
     for (k, (idx, ov)) in valid_overlays.iter().enumerate() {
         let out_lbl = format!("[ov{k}]");
         filters.push(format!(
@@ -376,9 +560,7 @@ pub(crate) fn run_export_inner(
             },
         ) {
             Ok(Some(path)) => {
-                let idx = overlay_base
-                    + settings.overlays.len()
-                    + if bg_image_idx.is_some() { 1 } else { 0 };
+                let idx = next_input;
                 cmd.arg("-i").arg(&path);
                 cursor_track_input = Some(idx);
                 Some(guard)
@@ -398,7 +580,7 @@ pub(crate) fn run_export_inner(
         filters.push(format!("{composed}[{cidx}:v]overlay=0:0:format=auto[curs]"));
         composed = "[curs]".to_owned();
     }
-    if !valid_overlays.is_empty() || cursor_track_input.is_some() {
+    if has_camera_composite || !valid_overlays.is_empty() || cursor_track_input.is_some() {
         filters.push(format!("{composed}format=yuv420p[outfinal]"));
         composed = "[outfinal]".to_owned();
     }
@@ -472,12 +654,14 @@ pub(crate) fn run_export_inner(
                 v.parse::<f64>().unwrap_or(0.0) / 1_000_000.0
             };
             let raw = (secs / total).clamp(0.0, 1.0) as f32;
-            progress_cb(if cursor_track_input.is_some() { 0.08 + raw * 0.92 } else { raw });
+            progress_cb(if cursor_track_input.is_some() {
+                0.08 + raw * 0.92
+            } else {
+                raw
+            });
         }
     }
-    let status = child
-        .wait()
-        .map_err(|e| format!("等待导出进程失败：{e}"))?;
+    let status = child.wait().map_err(|e| format!("等待导出进程失败：{e}"))?;
     let log = log_thread.join().unwrap_or_default();
     if status.success() {
         Ok(output.to_string_lossy().into_owned())

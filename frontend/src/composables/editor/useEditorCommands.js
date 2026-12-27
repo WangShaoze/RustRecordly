@@ -1,25 +1,36 @@
 import { onMounted, onUnmounted } from 'vue'
 import { saveCurrentTimeline } from '../../stores/project.js'
 import {
-  selectedClipId, removeClip, undo, redo, toggleMute, splitClipAt,
-  moveClip, duplicateClip,
+  selectedClipId, selectedMediaClipId, removeClip, removeMediaClip,
+  undo, redo, toggleMute, toggleMediaMute, splitClipAt, splitMediaClipAt,
+  moveClip, duplicateClip, duplicateMediaClip,
 } from '../../stores/editor.js'
 import { selectedOverlayId, removeOverlay } from '../../stores/overlays.js'
 
 export function useEditorCommands({ activeTimelineClip, currentTime, seekToTime, togglePlay }) {
   function doSplit() {
-    const info = activeTimelineClip.value
-    if (info) splitClipAt(info.clip.id, currentTime.value)
+    if (selectedMediaClipId.value) splitMediaClipAt(selectedMediaClipId.value, currentTime.value)
+    else {
+      const info = activeTimelineClip.value
+      if (info) splitClipAt(info.clip.id, currentTime.value)
+    }
   }
   function doUndo() { undo() }
   function doRedo() { redo() }
   function doDelete() {
     if (selectedOverlayId.value) removeOverlay(selectedOverlayId.value)
+    else if (selectedMediaClipId.value) removeMediaClip(selectedMediaClipId.value)
     else if (selectedClipId.value) removeClip(selectedClipId.value)
   }
-  function doDuplicate() { if (selectedClipId.value) duplicateClip(selectedClipId.value) }
+  function doDuplicate() {
+    if (selectedMediaClipId.value) duplicateMediaClip(selectedMediaClipId.value)
+    else if (selectedClipId.value) duplicateClip(selectedClipId.value)
+  }
   function doMove(dir) { if (selectedClipId.value) moveClip(selectedClipId.value, dir) }
-  function doMute() { if (selectedClipId.value) toggleMute(selectedClipId.value) }
+  function doMute() {
+    if (selectedMediaClipId.value) toggleMediaMute(selectedMediaClipId.value)
+    else if (selectedClipId.value) toggleMute(selectedClipId.value)
+  }
 
   function onGlobalKey(e) {
     if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return

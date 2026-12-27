@@ -72,14 +72,15 @@ const totalSize = computed(() =>
             v-for="s in stats"
             :key="s.col.id"
             class="col-card card"
-            @click="activeCollection = s.col.id"
+            :class="{ active: activeCollection === s.col.id }"
+            @click="activeCollection = activeCollection === s.col.id ? null : s.col.id"
           >
             <div class="col-card-head">
               <span class="cc-icon"><AppIcon name="layers" :size="17" /></span>
               <span class="cc-name ellipsis">{{ s.col.name }}</span>
               <span v-if="s.col.builtin" class="cc-tag font-data">DEFAULT</span>
             </div>
-            <p class="cc-desc ellipsis selectable">{{ s.col.desc || '暂无说明' }}</p>
+            <p class="cc-desc ellipsis">{{ s.col.desc || '暂无说明' }}</p>
             <div class="cc-stats font-data">
               <span>{{ s.count }} 项</span>
               <span v-if="s.video">{{ s.video }} 视频</span>
@@ -99,7 +100,12 @@ const totalSize = computed(() =>
           {{ activeCollection ? collections.find(c => c.id === activeCollection)?.name : '全部素材' }}
         </h2>
         <div class="browse-box card">
-          <AssetLibrary :visible="true" mode="embedded" />
+          <AssetLibrary
+            v-model:collection-id="activeCollection"
+            :visible="true"
+            mode="embedded"
+            :importable="false"
+          />
         </div>
       </section>
     </div>
@@ -133,6 +139,7 @@ const totalSize = computed(() =>
 .col-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(250px, 100%), 1fr)); gap: clamp(12px, 1.1vw, 16px); margin-bottom: clamp(18px, 2vh, 24px); }
 .col-card { padding: clamp(13px, 1.2vw, 16px); text-align: left; transition: all var(--transition); display: flex; flex-direction: column; gap: 7px; }
 .col-card:hover { transform: translateY(-2px); box-shadow: var(--shadow-panel); border-color: var(--color-indicator); }
+.col-card.active { border-color: var(--color-selected); box-shadow: 0 0 0 1px var(--color-selected) inset; }
 .col-card-head { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .cc-icon { width: 28px; height: 28px; border-radius: 7px; flex: 0 0 auto; display: grid; place-items: center; background: color-mix(in srgb, var(--color-primary) 13%, transparent); color: var(--color-primary); }
 .cc-name { font-size: 13px; font-weight: 600; color: var(--text-strong); flex: 1; min-width: 0; }
@@ -144,6 +151,5 @@ const totalSize = computed(() =>
 .cc-bar-v { display: block; height: 100%; border-radius: 2px; background: var(--color-primary); }
 
 /* 浏览 */
-.browse-box { height: clamp(320px, 46vh, 480px); overflow: hidden; }
-.browse-box .lib { height: 100%; }
+.browse-box { overflow: hidden; }
 </style>

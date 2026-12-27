@@ -27,8 +27,13 @@ pub(crate) fn stop_session(state: &AppState) -> Result<PathBuf, String> {
         .take()
         .ok_or_else(|| "当前没有进行中的录制".to_owned())?;
     let path = session.finish(&state.ffmpeg)?;
+    // 返回项目目录：一次录制 = 一个包含屏幕/摄像头/独立音轨/工程文件的工程文件夹
+    let project_dir = path
+        .parent()
+        .map(|p| p.to_path_buf())
+        .unwrap_or_else(|| path.clone());
     boot_log(&format!("recording finished: {}", path.display()));
-    Ok(path)
+    Ok(project_dir)
 }
 
 #[tauri::command(async)]

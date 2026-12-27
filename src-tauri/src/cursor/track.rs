@@ -56,7 +56,9 @@ pub fn render_cursor_track(
     let fps = fps.clamp(1, 120);
     // 载入每段素材的鼠标遥测，预计算片段源时间区间与点击的输出时间
     let metas: Vec<Option<CursorMeta>> = clips.iter().map(|c| load_meta(&c.path)).collect();
-    let has_points = metas.iter().any(|m| m.as_ref().map(|m| !m.points.is_empty()).unwrap_or(false));
+    let has_points = metas
+        .iter()
+        .any(|m| m.as_ref().map(|m| !m.points.is_empty()).unwrap_or(false));
     let mut out_clicks: Vec<(f64, f64, f64)> = Vec::new(); // (t_out, x, y)
     if cfg.click_play && cfg.click_effect != 0 {
         for (i, c) in clips.iter().enumerate() {
@@ -121,7 +123,9 @@ pub fn render_cursor_track(
         .stdout(Stdio::null())
         .stderr(Stdio::piped());
     no_window(&mut cmd);
-    let mut child = cmd.spawn().map_err(|e| format!("启动光标合成进程失败：{e}"))?;
+    let mut child = cmd
+        .spawn()
+        .map_err(|e| format!("启动光标合成进程失败：{e}"))?;
     let mut stdin = child.stdin.take().ok_or("无法写入光标帧数据")?;
     let stderr = child.stderr.take();
 

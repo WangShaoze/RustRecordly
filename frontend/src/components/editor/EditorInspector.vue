@@ -14,7 +14,21 @@ const {
   captionPosX, captionPosY, captionSize, captionColor, captionAnimationZh,
   autoZoomStatus, updateOverlayTime, onAnnotationImage, applyZoomPreset, resetZoomAnim,
   deleteZoomClip, deleteAllZoom, regenerateAutoZooms, doSplit, doDuplicate, doMute,
+  selectedMediaClip, updateMediaClip,
 } = props.controller
+
+/** 摄像头画中画九宫格位置（与悬浮预览、导出合成共用同一套锚点） */
+const cameraPositions = [
+  { id: 'topLeft', label: '左上' }, { id: 'topCenter', label: '上' }, { id: 'topRight', label: '右上' },
+  { id: 'middleLeft', label: '左' }, { id: 'middleCenter', label: '中' }, { id: 'middleRight', label: '右' },
+  { id: 'bottomLeft', label: '左下' }, { id: 'bottomCenter', label: '下' }, { id: 'bottomRight', label: '右下' },
+]
+const cameraShapes = [
+  { id: 'round', label: '圆角' }, { id: 'rect', label: '直角' }, { id: 'circle', label: '圆形' },
+]
+function setCameraScale(clip, value) {
+  updateMediaClip(clip.id, { scale: Number(value) || 1 })
+}
 </script>
 
 <template>
@@ -159,6 +173,68 @@ const {
       <div class="inspector-section"><button class="mini-action" @click="removeOverlay(selectedOverlay.id)">删除标注</button></div>
     </template>
 
+    <template v-else-if="selectedMediaClip && selectedMediaClip.kind === 'camera'">
+      <div class="inspector-clipname font-data">摄像头画面（可在预览中直接拖动）</div>
+      <div class="inspector-section">
+        <div class="insp-section-title">位置</div>
+        <div class="pip-grid">
+          <button v-for="p in cameraPositions" :key="p.id" class="pip-cell"
+            :class="{ active: (selectedMediaClip.position || 'bottomRight') === p.id }" :title="p.label"
+            @click="updateMediaClip(selectedMediaClip.id, { position: p.id })">{{ p.label }}</button>
+        </div>
+      </div>
+      <div class="inspector-section">
+        <div class="insp-section-title">形状</div>
+        <div class="seg-row">
+          <button v-for="s in cameraShapes" :key="s.id" class="mini-action"
+            :class="{ on: (selectedMediaClip.shape || 'round') === s.id }"
+            @click="updateMediaClip(selectedMediaClip.id, { shape: s.id })">{{ s.label }}</button>
+        </div>
+      </div>
+      <div class="inspector-section">
+        <div class="insp-section-title">大小 <span class="font-data">{{ Math.round((Number(selectedMediaClip.scale) || 1) * 100) }}%</span></div>
+        <input type="range" min="0.6" max="1.8" step="0.05" :value="Number(selectedMediaClip.scale) || 1"
+          @input="setCameraScale(selectedMediaClip, $event.target.value)" />
+      </div>
+      <div class="inspector-section">
+        <div class="insp-section-title">时间</div>
+        <div class="prop-grid">
+          <div class="prop"><label>入点 (秒)</label><input class="input font-data" type="number" step="0.1" min="0"
+            :value="Number(selectedMediaClip.trimStart.toFixed(2))"
+            @change="updateMediaClip(selectedMediaClip.id, { trimStart: Number($event.target.value) })" /></div>
+          <div class="prop"><label>出点 (秒)</label><input class="input font-data" type="number" step="0.1" min="0"
+            :value="Number(selectedMediaClip.trimEnd.toFixed(2))"
+            @change="updateMediaClip(selectedMediaClip.id, { trimEnd: Number($event.target.value) })" /></div>
+        </div>
+      </div>
+    </template>
+
+    <template v-else-if="selectedMediaClip && selectedMediaClip.kind === 'audio'">
+      <div class="inspector-clipname font-data">{{ selectedMediaClip.name || '音频轨' }}</div>
+      <div class="inspector-section">
+        <div class="insp-section-title">音量 <span class="font-data">{{ Math.round((selectedMediaClip.volume ?? 1) * 100) }}%</span></div>
+        <input type="range" min="0" max="2" step="0.05" :value="selectedMediaClip.volume ?? 1"
+          @input="updateMediaClip(selectedMediaClip.id, { volume: Number($event.target.value) })" />
+        <div class="prop-actions">
+          <button class="mini-action" :class="{ on: selectedMediaClip.muted }"
+            @click="updateMediaClip(selectedMediaClip.id, { muted: !selectedMediaClip.muted })">
+            {{ selectedMediaClip.muted ? '取消静音' : '静音' }}
+          </button>
+        </div>
+      </div>
+      <div class="inspector-section">
+        <div class="insp-section-title">时间</div>
+        <div class="prop-grid">
+          <div class="prop"><label>入点 (秒)</label><input class="input font-data" type="number" step="0.1" min="0"
+            :value="Number(selectedMediaClip.trimStart.toFixed(2))"
+            @change="updateMediaClip(selectedMediaClip.id, { trimStart: Number($event.target.value) })" /></div>
+          <div class="prop"><label>出点 (秒)</label><input class="input font-data" type="number" step="0.1" min="0"
+            :value="Number(selectedMediaClip.trimEnd.toFixed(2))"
+            @change="updateMediaClip(selectedMediaClip.id, { trimEnd: Number($event.target.value) })" /></div>
+        </div>
+      </div>
+    </template>
+
     <template v-else-if="selectedClipInfo">
       <div class="inspector-clipname font-data">{{ selectedClipInfo.label }}</div>
       <div class="inspector-section">
@@ -199,6 +275,10 @@ const {
 .prop label { display: block; font-size: 9px; color: var(--text-muted); margin-bottom: 4px; }
 .prop .input { padding: 6px 8px; font-size: 11px; }
 .prop-actions { display: flex; gap: 5px; margin-top: 10px; }
+.pip-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+.pip-cell { height: 26px; border-radius: 5px; border: 1px solid var(--border-color); background: var(--surface-panel-2); color: var(--text-base); font-size: 10px; transition: all var(--transition); }
+.pip-cell:hover { border-color: var(--color-indicator); color: var(--color-primary); }
+.pip-cell.active { border-color: var(--color-indicator); color: var(--color-primary); background: var(--surface-active); }
 .mini-action { flex: 1; padding: 5px 4px; border-radius: 5px; border: 1px solid var(--border-color); background: var(--surface-panel-2); color: var(--text-base); font-size: 10px; transition: all var(--transition); }
 .mini-action:hover:not(:disabled) { border-color: var(--color-indicator); color: var(--color-primary); }
 .mini-action.on { border-color: var(--color-indicator); color: var(--color-primary); background: var(--surface-active); }

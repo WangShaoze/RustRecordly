@@ -12,14 +12,16 @@ mod library;
 mod media;
 mod paths;
 mod process;
+mod project;
 mod recording;
 mod state;
 #[cfg(test)]
 mod tests;
+mod wasapi;
 mod window;
 
-pub use paths::find_ffmpeg;
 pub(crate) use control::{discard_session, stop_session};
+pub use paths::find_ffmpeg;
 pub(crate) use process::boot_log;
 pub(crate) use state::AppState;
 pub(crate) use window::hide_bar_and_show_main;

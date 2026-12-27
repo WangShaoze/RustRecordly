@@ -1,20 +1,27 @@
 import { ref, computed } from 'vue'
-import { recordingAssets, deleteAsset } from './assets'
+import { invoke, assetUrl } from '../api'
+import { deleteAsset } from './assets'
 import {
-  addAssetClip, resetClips, restoreTimeline, serializeTimeline, timelineDirty,
+  clips, totalDuration, resetClips, restoreTimeline, serializeTimeline, serializeMediaTimeline,
+  timelineDirty,
 } from './editor'
 import { serializeOverlays, restoreOverlays } from './overlays'
+import { cursorCfg } from './cursor'
 
 /**
  * 项目状态存储（真实数据版本）
  *
- * 「项目」在本应用中的落地形态：
- * - 从已有录制创建项目：项目时间轴预置该录制片段（真实素材）
- * - 「新建项目」：创建一个空项目（名称持久化到 localStorage），进入空编辑器后
- *   可通过素材库添加素材
+ * 「项目」= 一个 .recordly 工程，而不是单个 MP4：
+ * - 每次录制生成 <视频目录>/recording-时间戳/ 文件夹：
+ *   project.recordly（工程）+ screen.mp4 + camera.mp4 + mic.m4a + system.m4a + 光标轨迹
+ * - 工程内所有素材用**相对路径**引用，整个文件夹可以搬移/备份
+ * - 空项目（新建）暂时只存 localStorage
  */
 
 export const currentProject = ref(null)
+
+/** 磁盘上的录制项目（后端 list_projects 扫描结果） */
+export const projects = ref([])
 
 // ---------------- 自定义（空）项目：持久化 ----------------
 
@@ -33,9 +40,17 @@ function persistCustomProjects() {
 export const customProjects = ref(loadCustomProjects())
 
 // ---------------- 最近项目列表 ----------------
-// = 自定义项目 + 录制派生项目（真实录像，按创建时间倒序）
 
 const HUES = ['#3363b6', '#7b5ec4', '#2f9e6f', '#d98324', '#c2603f', '#4f7bc4', '#8a6fc4', '#3f9e8a']
+
+function projectMetaLabel(p) {
+  const parts = ['录制项目']
+  if (p.has_camera) parts.push('摄像头')
+  if (Array.isArray(p.audio) && p.audio.length) {
+    parts.push(p.audio.includes('mic') ? '麦克风' : '', p.audio.includes('system') ? '系统声音' : '')
+  }
+  return parts.filter(Boolean).join(' · ')
+}
 
 export const recentProjects = computed(() => {
   const customs = customProjects.value.map((p, i) => ({
@@ -48,19 +63,132 @@ export const recentProjects = computed(() => {
     ratio: '16:9',
     assetId: null,
   }))
-  const recs = recordingAssets().map((a, i) => ({
-    id: 'rec:' + a.id,
-    name: a.name.replace(/\.[^.]+$/, ''),
-    meta: `${a.meta} · MP4`,
-    updated: a.createdLabel || '',
+  const recs = projects.value.map((p, i) => ({
+    id: 'proj:' + p.dir,
+    name: p.name,
+    meta: projectMetaLabel(p),
+    updated: String(p.created || '').slice(0, 10) || '刚刚',
     hue: HUES[(i + 2) % HUES.length],
-    tag: 'MP4',
+    tag: '工程',
     ratio: '16:9',
-    assetId: a.id,
-    thumb: a.thumb,
+    assetId: null,
+    dir: p.dir,
+    thumb: p.thumb ? assetUrl(p.thumb) : '',
   }))
   return [...customs, ...recs]
 })
+
+/** 刷新磁盘项目列表（录制结束、返回首页时调用） */
+export async function refreshProjects() {
+  const list = await invoke('list_projects').catch(() => [])
+  projects.value = Array.isArray(list) ? list : []
+  return projects.value
+}
+
+// ---------------- 工程路径工具 ----------------
+
+function norm(p) {
+  return String(p || '').replace(/\\/g, '/')
+}
+
+/** 工程内相对路径 → 磁盘绝对路径 */
+export function resolveProjectPath(dir, p) {
+  if (!p) return ''
+  const value = norm(p)
+  if (/^[a-zA-Z]:\//.test(value) || value.startsWith('//')) return value.replace(/\//g, '\\')
+  return `${norm(dir).replace(/\/$/, '')}/${value}`
+}
+
+/** 磁盘绝对路径 → 工程内相对路径（不在项目目录内则原样保留） */
+export function toProjectPath(dir, p) {
+  if (!p) return ''
+  const value = norm(p)
+  if (!dir) return value
+  const base = norm(dir).replace(/\/$/, '')
+  if (value.toLowerCase().startsWith(base.toLowerCase() + '/')) {
+    return value.slice(base.length + 1)
+  }
+  return value
+}
+
+function newId(prefix) {
+  return `${prefix}_${Date.now()}_${Math.floor(Math.random() * 1e6)}`
+}
+
+/** 新录制项目 → 默认媒体轨（摄像头 + 麦克风 + 系统声音各一条） */
+function mediaTimelineFromProject(data, dir, duration) {
+  const tracks = [
+    { id: 'camera-1', kind: 'camera', name: '摄像头', visible: true, muted: false, locked: false },
+    { id: 'audio-1', kind: 'audio', name: '麦克风', visible: true, muted: false, locked: false },
+    { id: 'audio-2', kind: 'audio', name: '系统声音', visible: true, muted: false, locked: false },
+  ]
+  const items = []
+  const media = data.media || {}
+  if (media.camera?.path) {
+    const path = resolveProjectPath(dir, media.camera.path)
+    items.push({
+      id: newId('camera'), kind: 'camera', trackId: 'camera-1', assetId: path, path,
+      name: '摄像头', videoUrl: assetUrl(path), duration,
+      trimStart: 0, trimEnd: duration, speed: 1, timelineStart: 0,
+      position: media.camera.position || 'bottomRight',
+      shape: media.camera.shape || 'round',
+      scale: Number(media.camera.scale) || 1,
+      muted: true, volume: 1,
+    })
+  }
+  ;(Array.isArray(media.audio) ? media.audio : []).forEach((item, i) => {
+    if (!item?.path) return
+    const path = resolveProjectPath(dir, item.path)
+    items.push({
+      id: newId('audio'), kind: 'audio', trackId: i === 0 ? 'audio-1' : 'audio-2',
+      assetId: path, path, name: item.name || (i === 0 ? '麦克风' : '系统声音'),
+      videoUrl: assetUrl(path), duration,
+      trimStart: 0, trimEnd: duration, speed: 1, timelineStart: 0,
+      muted: false, volume: 1,
+    })
+  })
+  return { tracks, clips: items }
+}
+
+/** 用工程数据恢复编辑器（供「导入 .recordly」复用） */
+export function applyProjectData(data, baseDir) {
+  restoreFromProject(data, baseDir || '')
+}
+
+/** 用工程数据恢复编辑器（屏幕轨 + 独立媒体轨 + 覆盖层） */
+function restoreFromProject(data, dir) {
+  const media = data.media || {}
+  const duration = Number(data.duration) || 0
+  const screenPath = resolveProjectPath(dir, media.screen?.path)
+  const savedTimeline = Array.isArray(data.timeline) ? data.timeline : []
+  // 兼容两种来源：新工程 data.mediaTimeline；旧工程把轨道存在 data.media.tracks/clips
+  const savedMedia = data.mediaTimeline
+    || (data.media && (Array.isArray(data.media.tracks) || Array.isArray(data.media.clips)) ? data.media : null)
+  if (savedTimeline.length) {
+    const restored = savedTimeline.map((c) => ({ ...c, path: resolveProjectPath(dir, c.path) }))
+    const mediaData = savedMedia
+      ? {
+        tracks: savedMedia.tracks,
+        clips: (savedMedia.clips || []).map((c) => ({ ...c, path: resolveProjectPath(dir, c.path) })),
+      }
+      : mediaTimelineFromProject(data, dir, duration)
+    restoreTimeline(restored, mediaData)
+  } else if (screenPath) {
+    const name = data.project?.name || '屏幕录制'
+    restoreTimeline(
+      [{
+        id: newId('clip'), assetId: screenPath, path: screenPath, name,
+        duration, width: 0, height: 0, hasAudio: false, camera: null,
+        trimStart: 0, trimEnd: duration, speed: 1, muted: false, volume: 1,
+      }],
+      mediaTimelineFromProject(data, dir, duration),
+    )
+  } else {
+    resetClips()
+  }
+  restoreOverlays(data.overlays)
+  if (data.cursor && typeof data.cursor === 'object') Object.assign(cursorCfg, data.cursor)
+}
 
 // ---------------- 变更操作 ----------------
 
@@ -84,25 +212,82 @@ export function createProject(req) {
   return project
 }
 
-/** 保存当前项目的时间轴（含裁剪/分割/变速/顺序），供重开恢复 */
+/** 组装工程文件内容（素材路径相对项目目录，便于整个文件夹搬移） */
+export function buildProjectContent() {
+  const dir = currentProject.value?.dir || ''
+  const projectName = currentProject.value?.name || '未命名项目'
+  const timeline = clips.value.map((c) => ({
+    ...c, videoUrl: undefined, thumb: undefined, path: toProjectPath(dir, c.path),
+  }))
+  const mediaData = serializeMediaTimeline()
+  mediaData.clips = mediaData.clips.map((c) => ({
+    ...c, videoUrl: undefined, path: toProjectPath(dir, c.path),
+  }))
+  const camera = mediaData.clips.find((c) => c.kind === 'camera')
+  const audio = mediaData.clips.filter((c) => c.kind === 'audio')
+  return {
+    format: 'recordly-project',
+    version: 2,
+    project: { name: projectName, ratio: currentProject.value?.ratio || '16:9' },
+    duration: totalDuration.value,
+    media: {
+      screen: timeline[0]?.path ? { path: timeline[0].path } : null,
+      camera: camera
+        ? { path: camera.path, position: camera.position, shape: camera.shape, scale: camera.scale }
+        : null,
+      audio: audio.map((c) => ({ kind: c.name, name: c.name, path: c.path })),
+    },
+    timeline,
+    mediaTimeline: mediaData,
+    overlays: serializeOverlays(),
+    cursor: JSON.parse(JSON.stringify(cursorCfg)),
+  }
+}
+
+/** 保存当前项目：录制项目直接写回 project.recordly；空项目保留 localStorage */
 export function saveCurrentTimeline() {
   if (!currentProject.value) return
   const timeline = serializeTimeline()
+  const media = serializeMediaTimeline()
   const overlays = serializeOverlays()
   const p = customProjects.value.find((x) => x.id === currentProject.value.id)
   if (p) {
     p.timeline = timeline
+    p.media = media
     p.overlays = overlays
     persistCustomProjects()
+  }
+  if (currentProject.value.dir) {
+    const path = `${norm(currentProject.value.dir)}/project.recordly`
+    invoke('save_project_file', { path, content: JSON.stringify(buildProjectContent(), null, 2) })
+      .catch((e) => console.warn('保存工程文件失败', e))
   }
   timelineDirty.value = false
   currentProject.value.dirty = false
 }
 
-/** 打开项目：录制项目 → 编辑器载入该录制片段；空项目 → 空编辑器 */
-export function openProject(id) {
+/** 打开项目：录制工程 → 载入全部轨道；空项目 → 空编辑器 */
+export async function openProject(id) {
   const p = recentProjects.value.find((x) => x.id === id)
   if (!p) return null
+  if (p.dir) {
+    const content = await invoke('open_project', { dir: p.dir }).catch(() => null)
+    if (!content) return null
+    let data
+    try { data = JSON.parse(content) } catch { return null }
+    resetClips()
+    currentProject.value = {
+      id,
+      name: data.project?.name || p.name,
+      dir: p.dir,
+      mediaRoot: p.dir,
+      filePath: `${norm(p.dir)}/project.recordly`,
+      ratio: '16:9',
+      dirty: false,
+    }
+    restoreFromProject(data, p.dir)
+    return currentProject.value
+  }
   currentProject.value = {
     id: p.id,
     name: p.name,
@@ -111,27 +296,27 @@ export function openProject(id) {
     dirty: false,
   }
   resetClips()
-  // 优先恢复已保存的编辑时间轴；否则按录制素材初始化
   const custom = customProjects.value.find((x) => x.id === id)
   if (custom?.timeline?.length) {
-    restoreTimeline(custom.timeline)
+    restoreTimeline(custom.timeline, custom.media)
     restoreOverlays(custom.overlays)
     currentProject.value.restoredSavedOverlays = true
-  } else if (p.assetId) {
-    const asset = recordingAssets().find((a) => a.id === p.assetId)
-    if (asset) addAssetClip(asset, false)
   }
   return currentProject.value
 }
 
 /**
  * 删除项目：
- * - 空项目（自定义）：删除 localStorage 中的项目记录，不触碰磁盘
- * - 录制派生项目（rec:<assetId>）：同步删除对应的真实录制文件与素材归档
+ * - 空项目：删除 localStorage 记录
+ * - 录制项目：删除磁盘项目文件夹（含所有独立素材）
  */
 export async function deleteProject(id) {
   if (!id) return false
-  if (id.startsWith('rec:')) {
+  if (id.startsWith('proj:')) {
+    const ok = await invoke('delete_project', { dir: id.slice(5) }).catch(() => false)
+    if (!ok) return false
+    projects.value = projects.value.filter((p) => 'proj:' + p.dir !== id)
+  } else if (id.startsWith('rec:')) {
     const ok = await deleteAsset(id.slice(4))
     if (!ok) return false
   } else {
@@ -147,8 +332,29 @@ export async function deleteProject(id) {
   return true
 }
 
+/** 批量删除项目 */
+export async function deleteProjects(ids) {
+  let count = 0
+  for (const id of ids) {
+    if (await deleteProject(id)) count += 1
+  }
+  return { count }
+}
+
+/** 从刚结束的录制打开项目（path = 项目目录） */
+export async function openRecordingProject(dir, name) {
+  await refreshProjects()
+  const found = projects.value.find((p) => norm(p.dir).toLowerCase() === norm(dir).toLowerCase())
+  const id = found ? 'proj:' + found.dir : 'proj:' + dir
+  if (!found) {
+    projects.value.unshift({ dir, name: name || '录制项目', created: new Date().toISOString(), duration: 0, thumb: '', has_camera: false, audio: [] })
+  }
+  return openProject(id)
+}
+
 /**
- * 从已有录制创建新项目：时间轴预置该素材片段
+ * 从已有录制创建新项目（兼容旧入口：直接用素材路径新建）：
+ * 时间轴预置该素材片段
  */
 export function createProjectFromRecording(recording) {
   const name = recording.name.replace(/\.[^.]+$/, '') + ' · 新项目'
@@ -161,7 +367,13 @@ export function createProjectFromRecording(recording) {
     dirty: true,
   }
   resetClips()
-  const asset = recordingAssets().find((a) => a.id === recording.id) || recording
-  addAssetClip(asset, false)
+  const path = recording.path || ''
+  restoreTimeline([{
+    id: newId('clip'), assetId: recording.id || path, path, name: recording.name,
+    duration: (recording.duration || 0) / 1000, width: 0, height: 0,
+    hasAudio: !!recording.hasAudio, camera: recording.camera || null,
+    trimStart: 0, trimEnd: (recording.duration || 0) / 1000, speed: 1,
+    muted: false, volume: 1,
+  }], null)
   return currentProject.value
 }

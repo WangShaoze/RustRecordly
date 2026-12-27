@@ -7,7 +7,8 @@ import { invoke } from '../api'
 import {
   source, micOn, systemAudioOn, cameraOn, countdownSeconds, fps, quality,
   targetCollectionId, recState, marks, timeDisplay,
-  startRecording, stopRecording, resetRecording, togglePause, addMark, registeredAsset,
+  stopRecording, resetRecording, togglePause, addMark, registeredAsset,
+  openRecorderBar,
 } from '../stores/tray.js'
 
 const emit = defineEmits(['openLibrary'])
@@ -31,9 +32,9 @@ const stateLabel = computed(() => ({
   stopping: '封装中', done: '已完成',
 })[state.value])
 
-// 后端 ffmpeg 管线不支持系统回环音频与摄像头叠加
-const systemAudioSupported = false
-const cameraSupported = false
+// 后端已支持：系统声音走 dshow 回环设备（立体声混音 / What U Hear），摄像头走第二路 dshow 视频叠加
+const systemAudioSupported = true
+const cameraSupported = true
 
 // 真实保存目录（后端返回 recordings 目录）
 const saveDir = ref('~/Recordly/recordings')
@@ -42,7 +43,8 @@ onMounted(async () => {
   if (Array.isArray(dirs) && dirs[0]) saveDir.value = dirs[0]
 })
 
-function start() { startRecording() }
+// 开始录制：主窗口让位，由悬浮条待机态（录制源/麦克风/倒计时 + 红色录制钮）接管
+function start() { openRecorderBar() }
 function stop() { stopRecording() }
 function reset() { resetRecording() }
 
@@ -54,7 +56,7 @@ function reset() { resetRecording() }
       <div class="page-head">
         <div>
           <h1 class="section-title page-title">录制中心</h1>
-          <p class="page-desc">配置采集参数，开始录制后应用最小化到托盘，由悬浮控制条接管。</p>
+          <p class="page-desc">配置采集参数，开始后主窗口让位给悬浮控制条：在条上选源、开关麦克风、切倒计时，按红色圆钮开录。</p>
         </div>
         <div class="state-chip" :class="state">
           <span class="state-dot"></span>
@@ -144,12 +146,12 @@ function reset() { resetRecording() }
               </div>
               <div class="toggle-row">
                 <span class="toggle-icon"><AppIcon name="volume" :size="17" /></span>
-                <span class="toggle-label">系统音频 <em class="toggle-note">即将支持</em></span>
+                <span class="toggle-label">系统音频</span>
                 <button class="switch" :class="{ on: systemAudioOn }" :disabled="!systemAudioSupported" @click="systemAudioOn = !systemAudioOn"></button>
               </div>
               <div class="toggle-row">
                 <span class="toggle-icon"><AppIcon name="camera" :size="17" /></span>
-                <span class="toggle-label">摄像头叠加 <em class="toggle-note">即将支持</em></span>
+                <span class="toggle-label">摄像头叠加</span>
                 <button class="switch" :class="{ on: cameraOn }" :disabled="!cameraSupported" @click="cameraOn = !cameraOn"></button>
               </div>
               <div class="toggle-row">
@@ -185,7 +187,7 @@ function reset() { resetRecording() }
                 <span class="cs-icon"><AppIcon name="layers" :size="15" /></span>
                 <span class="cs-text">
                   <span class="cs-name">{{ targetCollection?.name || '未选择素材集' }}</span>
-                  <span class="cs-meta font-data selectable">
+                  <span class="cs-meta font-data">
                     {{ targetCollection ? collectionStats(targetCollection.id).count : 0 }} 项 · 录完可在此找到
                   </span>
                 </span>

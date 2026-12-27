@@ -12,12 +12,13 @@ import EditorPreview from '../components/editor/EditorPreview.vue'
 import EditorInspector from '../components/editor/EditorInspector.vue'
 import EditorTimeline from '../components/editor/EditorTimeline.vue'
 import EditorPublishPanel from '../components/editor/EditorPublishPanel.vue'
-import { currentProject, saveCurrentTimeline } from '../stores/project.js'
+import { currentProject, saveCurrentTimeline, buildProjectContent, applyProjectData } from '../stores/project.js'
 import { assets as libraryAssets } from '../stores/assets.js'
 import { invoke } from '../api'
 import {
   clips, selectedClipId, selectedClip, totalDuration, totalDurationLabel, timelineDirty,
-  addAssetClip, removeClip, resetClips, canUndo, canRedo, restoreTimeline,
+  addAssetToTimeline, removeClip, resetClips, canUndo, canRedo, restoreTimeline,
+  selectedMediaClip, selectedMediaClipId, serializeMediaTimeline, updateMediaClip,
 } from '../stores/editor.js'
 import { serializeOverlays, restoreOverlays } from '../stores/overlays.js'
 import { cursorCfg } from '../stores/cursor.js'
@@ -48,7 +49,7 @@ function onImported(ids) {
   showLibrary.value = false
   for (const id of ids) {
     const a = libraryAssets.value.find((x) => x.id === id)
-    if (a) addAssetClip(a)
+    if (a) addAssetToTimeline(a)
   }
 }
 function removeProjectAsset(a) { removeClip(a.id) }
@@ -63,10 +64,10 @@ const inspector = useEditorInspector({
   leftTab, timelineClips, currentTime, totalDuration, seekToTime,
 })
 const {
-  selectedOverlay, showInspector, inspectorVisible, selectOverlay, selectClip,
+  selectedOverlay, showInspector, inspectorVisible, selectOverlay, selectClip, selectMediaClip,
   fmtZoom, addZoomSegment,
 } = inspector
-const timeline = useEditorTimeline({ timelineTotal, timelineClips, fmtZoom, selectClip })
+const timeline = useEditorTimeline({ timelineTotal, timelineClips, fmtZoom, selectClip, selectMediaClip })
 const autoZoom = useEditorAutoZoom(seekToTime, currentTime)
 const { totalClicksCount, regenerateAutoZooms, jumpToNextClick } = autoZoom
 const commands = useEditorCommands({ activeTimelineClip, currentTime, seekToTime, togglePlay })
@@ -80,6 +81,9 @@ const {
 
 const previewController = {
   ...playback,
+  selectedMediaClipId,
+  selectMediaClip,
+  updateMediaClip,
   sceneBackdropStyle: scene.sceneBackdropStyle,
   sceneScreenStyle: scene.sceneScreenStyle,
   zoomPreviewStyle: inspector.zoomPreviewStyle,
@@ -87,23 +91,20 @@ const previewController = {
 const timelineController = {
   ...timeline,
   playheadPct, timelineTotal, seekToTime, selectedOverlay, doSplit, doDelete,
-  addZoomSegment, regenerateAutoZooms, doUndo, doRedo, selectClip, selectOverlay,
+  addZoomSegment, regenerateAutoZooms, doUndo, doRedo, selectClip, selectMediaClip, selectOverlay,
 }
 const inspectorController = {
   ...inspector,
+  selectedMediaClip,
+  updateMediaClip,
   autoZoomStatus: autoZoom.autoZoomStatus,
   regenerateAutoZooms, doSplit, doDuplicate, doMute,
 }
 
 async function exportProjectFile() {
-  const data = {
-    format: 'recordly-rust', version: 1,
-    project: { name: projectName.value, ratio: currentProject.value?.ratio || '16:9' },
-    timeline: JSON.parse(JSON.stringify(clips.value.map((c) => ({ ...c, videoUrl: undefined })))),
-    overlays: serializeOverlays(),
-    cursor: JSON.parse(JSON.stringify(cursorCfg)),
-    publish: { fmt: fmt.value, resolution: resolution.value, fps: fps.value },
-  }
+  // 工程内素材一律写相对路径（相对项目目录），整个项目文件夹可搬移
+  const data = buildProjectContent()
+  data.publish = { fmt: fmt.value, resolution: resolution.value, fps: fps.value }
   const defaultName = projectName.value.replace(/[\\/:*?"<>|]/g, '_') || 'Untitled'
   const path = await invoke('pick_project_save', { defaultName }).catch(() => null)
   if (!path) return
@@ -120,18 +121,27 @@ async function importProjectFile() {
     if (!path) return
     const content = await invoke('read_project_file', { path })
     const data = JSON.parse(content)
-    if (data.format !== 'recordly-rust') throw new Error('不是有效的 Recordly 项目文件')
+    if (!['recordly-project', 'recordly-rust'].includes(data.format)) {
+      throw new Error('不是有效的 Recordly 项目文件')
+    }
     resetClips()
-    restoreTimeline(data.timeline || [])
-    restoreOverlays(data.overlays)
+    const baseDir = path.replace(/[\\/][^\\/]+$/, '')
+    applyProjectData(data, baseDir)
     if (data.cursor && typeof data.cursor === 'object') Object.assign(cursorCfg, data.cursor)
     if (data.publish) {
       if (data.publish.fmt) fmt.value = data.publish.fmt
       if (data.publish.resolution) resolution.value = data.publish.resolution
       if (data.publish.fps) fps.value = data.publish.fps
     }
-    if (data.project?.name) currentProject.value = { ...(currentProject.value || {}), name: data.project.name }
-    currentProject.value = { ...(currentProject.value || {}), filePath: path, dirty: false }
+    currentProject.value = {
+      ...(currentProject.value || {}),
+      id: 'proj:' + baseDir,
+      name: data.project?.name || currentProject.value?.name || '未命名项目',
+      dir: baseDir,
+      mediaRoot: baseDir,
+      filePath: path,
+      dirty: false,
+    }
   } catch (e) {
     pubError.value = '导入失败：' + (e?.message || String(e))
   }
@@ -161,7 +171,7 @@ async function importProjectFile() {
       </div>
       <div class="toolbar-right">
         <span class="autosave font-data">时长 {{ totalDurationLabel }}</span>
-        <button class="btn btn-ghost btn-sm" :disabled="!selectedClip && !selectedOverlay" @click="doDelete">
+        <button class="btn btn-ghost btn-sm" :disabled="!selectedClip && !selectedMediaClip && !selectedOverlay" @click="doDelete">
           <AppIcon name="trash" :size="15" /> 删除
         </button>
         <div class="publish-wrap">

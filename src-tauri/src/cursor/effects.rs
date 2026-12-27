@@ -26,12 +26,31 @@ pub fn draw_click_effect_progress(
     match kind {
         1 => {
             // 圆点：实心圆轻缩并淡出
-            fill_disc(buf, w, h, cx, cy, base_r * 0.42 * (1.0 - 0.25 * p), rgb, base_a);
+            fill_disc(
+                buf,
+                w,
+                h,
+                cx,
+                cy,
+                base_r * 0.42 * (1.0 - 0.25 * p),
+                rgb,
+                base_a,
+            );
         }
         2 => {
             // 圆环：扩散圆环
             let r = base_r * (0.35 + 0.85 * p);
-            draw_ring(buf, w, h, cx, cy, r, base_r * 0.2 * (1.0 - 0.6 * p), rgb, base_a);
+            draw_ring(
+                buf,
+                w,
+                h,
+                cx,
+                cy,
+                r,
+                base_r * 0.2 * (1.0 - 0.6 * p),
+                rgb,
+                base_a,
+            );
         }
         3 => {
             // 涟漪：三层错相扩散圆环（每层按自身进度淡出）
@@ -42,7 +61,17 @@ pub fn draw_click_effect_progress(
                 }
                 let a = alpha * 0.9 * (1.0 - pk).powf(1.2) as f32;
                 let r = base_r * (0.2 + 1.0 * pk);
-                draw_ring(buf, w, h, cx, cy, r, base_r * 0.13 * (1.0 - 0.5 * pk), rgb, a);
+                draw_ring(
+                    buf,
+                    w,
+                    h,
+                    cx,
+                    cy,
+                    r,
+                    base_r * 0.13 * (1.0 - 0.5 * pk),
+                    rgb,
+                    a,
+                );
             }
         }
         4 => {

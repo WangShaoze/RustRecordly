@@ -1,6 +1,9 @@
 import { ref, computed, watch } from 'vue'
 import { invoke } from '../../api'
-import { clips, selectedClipId, selectedClip } from '../../stores/editor.js'
+import {
+  clips, selectedClipId, selectedClip, mediaClips, selectedMediaClipId,
+  selectedTrackId, mediaClipStart,
+} from '../../stores/editor.js'
 import {
   captions, annotations, zooms, selectedOverlayId, addZoom, findOverlay, removeOverlay,
 } from '../../stores/overlays.js'
@@ -21,6 +24,7 @@ export function useEditorInspector({ leftTab, timelineClips, currentTime, totalD
   function selectOverlay(id) {
     selectedOverlayId.value = id
     selectedClipId.value = null
+    selectedMediaClipId.value = null
     const o = findOverlay(id)
     if (o) {
       if (zooms.value.includes(o)) {
@@ -32,9 +36,20 @@ export function useEditorInspector({ leftTab, timelineClips, currentTime, totalD
   }
   function selectClip(id) {
     selectedClipId.value = id
+    selectedMediaClipId.value = null
     selectedOverlayId.value = null
+    selectedTrackId.value = 'screen'
     const item = timelineClips.value.find((x) => x.id === id)
     if (item) currentTime.value = item.offset
+  }
+  function selectMediaClip(id) {
+    const clip = mediaClips.value.find((c) => c.id === id)
+    if (!clip) return
+    selectedMediaClipId.value = id
+    selectedClipId.value = null
+    selectedOverlayId.value = null
+    selectedTrackId.value = clip.trackId
+    seekToTime(mediaClipStart(clip))
   }
 
   function updateOverlayTime(ov, field, value) {
@@ -74,7 +89,7 @@ export function useEditorInspector({ leftTab, timelineClips, currentTime, totalD
     const item = timelineClips.value.find((x) => x.id === selectedClipId.value)
     const clip = selectedClip.value
     if (!item || !clip) return null
-    return { clip, track: { name: '视频 1' }, item, label: clip.name }
+    return { clip, track: { name: '录屏' }, item, label: clip.name }
   })
   const inspectorVisible = ref(true)
   const showInspector = computed(() => {
@@ -148,7 +163,7 @@ export function useEditorInspector({ leftTab, timelineClips, currentTime, totalD
     inspectorVisible, showInspector, zoomAdvanced, zoomMagnitudes,
     captionFont, captionAlign, captionLines, captionPosX, captionPosY, captionSize,
     captionColor, captionAnimationZh, captionAnimationClass, zoomPreviewStyle,
-    selectOverlay, selectClip, updateOverlayTime, onAnnotationImage, fmtZoom,
+    selectOverlay, selectClip, selectMediaClip, updateOverlayTime, onAnnotationImage, fmtZoom,
     addZoomSegment, applyZoomPreset, resetZoomAnim, deleteZoomClip, deleteAllZoom,
   }
 }

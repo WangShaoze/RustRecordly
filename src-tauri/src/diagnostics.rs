@@ -64,7 +64,10 @@ pub(crate) fn ffmpeg_status(state: State<AppState>) -> FfmpegStatus {
     let writable = std::fs::write(&probe, b"ok").is_ok();
     let _ = std::fs::remove_file(&probe);
     let error = if !ok {
-        format!("未找到可用的 FFmpeg（查找路径：{}）", state.ffmpeg.display())
+        format!(
+            "未找到可用的 FFmpeg（查找路径：{}）",
+            state.ffmpeg.display()
+        )
     } else if !writable {
         format!("录制目录不可写：{}", dir.display())
     } else {
@@ -139,6 +142,8 @@ pub(crate) fn diagnose_recording(
         output_idx: 0,
         fps: 30,
         mic_device: None,
+        system_audio_device: None,
+        camera: None,
         crf: 28,
     };
     let out = cache_dir().join(format!(
@@ -194,7 +199,10 @@ pub(crate) fn diagnose_recording(
                         elapsed_ms, bytes
                     )
                 } else {
-                    format!("自检未通过：录制跑完了但没有产出任何画面数据（{}ms）。", elapsed_ms)
+                    format!(
+                        "自检未通过：录制跑完了但没有产出任何画面数据（{}ms）。",
+                        elapsed_ms
+                    )
                 },
             }
         }
@@ -245,6 +253,47 @@ pub(crate) fn run_startup_selftest(app: AppHandle) {
 pub(crate) struct AudioDevices {
     pub(crate) microphones: Vec<String>,
     pub(crate) cameras: Vec<String>,
+}
+
+/// 系统声音回环设备的常见命名（不同声卡/驱动差异很大）
+const LOOPBACK_HINTS: [&str; 6] = [
+    "立体声混音",
+    "stereo mix",
+    "what u hear",
+    "wave out mix",
+    "混音",
+    "loopback",
+];
+
+/// 判断某个 dshow 音频设备是否是「系统声音回环」输入
+pub(crate) fn is_loopback_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    LOOPBACK_HINTS.iter().any(|hint| lower.contains(hint))
+}
+
+/// 从 dshow 音频设备里挑出系统声音回环设备
+pub(crate) fn find_loopback_device(devices: &[String]) -> Option<String> {
+    devices.iter().find(|name| is_loopback_name(name)).cloned()
+}
+
+/// 按用户选择的输出端点优先匹配同一声卡的 dshow 回环输入。
+/// dshow 本身不能指定 WASAPI 渲染端点，因此找不到同名/同声卡设备时退回第一个回环。
+pub(crate) fn find_loopback_device_for_output(
+    devices: &[String],
+    output: Option<&str>,
+) -> Option<String> {
+    let loopbacks: Vec<&String> = devices
+        .iter()
+        .filter(|name| is_loopback_name(name))
+        .collect();
+    output
+        .and_then(|selected| {
+            loopbacks
+                .iter()
+                .find(|name| crate::wasapi::device_names_match(name, selected))
+                .map(|name| (*name).clone())
+        })
+        .or_else(|| find_loopback_device(devices))
 }
 
 pub(crate) fn probe_dshow_devices(ffmpeg: &Path) -> AudioDevices {

@@ -9,12 +9,19 @@
 //! * 改用纯 Win32 GDI 窗口后，`WDA_EXCLUDEFROMCAPTURE` 能正常生效，
 //!   悬浮条在显示器上正常显示、录像里完全不出现。
 //!
-//! 该窗口自带深色 HUD 外观、圆角区域、拖拽，以及倒计时/录制/暂停/封装状态展示，
+//! 该窗口自带 GDI+ 抗锯齿的胶囊 HUD 外观（跟随应用浅色/深色/午夜蓝主题）、
+//! 柔和投影、矢量图标、拖拽与位置记忆，以及倒计时/录制/暂停/封装状态展示，
 //! 所有操作直接读写进程内的 `AppState`，无需前端参与。
 
+mod camera_preview;
 mod draw;
-mod ffi;
+pub(crate) mod ffi;
+mod region;
 mod view;
 mod window;
 
-pub use window::{hide, run_demo, show};
+pub(crate) use camera_preview::preview_filter as camera_preview_filter;
+pub(crate) use camera_preview::spawn_pipe_reader as spawn_camera_pipe;
+pub(crate) use camera_preview::suspend as suspend_camera_preview;
+pub(crate) use view::BarSettings;
+pub use window::{hide, run_demo, set_settings, set_theme, show};

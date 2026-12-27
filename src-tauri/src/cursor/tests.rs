@@ -68,7 +68,10 @@ fn smooth_trajectory_does_not_shift_click_time() {
     assert!(clicks[0].t == 0.5);
     assert!(pose_at_click.scale < 1.0);
     let before = cursor_pose_at(&pts, &clicks, clicks[0].t - 0.3, &cfg).unwrap();
-    assert!((before.x - 0.2).abs() < 1e-4, "平滑不应让点击前位置提前漂移");
+    assert!(
+        (before.x - 0.2).abs() < 1e-4,
+        "平滑不应让点击前位置提前漂移"
+    );
 }
 
 #[test]
@@ -82,7 +85,10 @@ fn idle_hide_fades_cursor_after_still_period() {
         bounce_speed: 35.0,
     };
     assert!(cursor_pose_at(&pts, &[], 1.0, &cfg).is_some());
-    assert!(cursor_pose_at(&pts, &[], 5.0, &cfg).is_none(), "闲置 5 秒应已隐藏光标");
+    assert!(
+        cursor_pose_at(&pts, &[], 5.0, &cfg).is_none(),
+        "闲置 5 秒应已隐藏光标"
+    );
 }
 
 #[test]
@@ -127,8 +133,15 @@ fn cursor_track_renders_transparent_mov_from_sidecar() {
         version: 1,
         width: 320,
         height: 180,
-        points: (0..50).map(|i| pt(i as f64 * 0.02, 0.2 + i as f64 * 0.01, 0.5)).collect(),
-        clicks: vec![ClickEvent { t: 0.3, x: 0.25, y: 0.5, button: 0 }],
+        points: (0..50)
+            .map(|i| pt(i as f64 * 0.02, 0.2 + i as f64 * 0.01, 0.5))
+            .collect(),
+        clicks: vec![ClickEvent {
+            t: 0.3,
+            x: 0.25,
+            y: 0.5,
+            button: 0,
+        }],
     };
     save_meta(&fake_video, &meta).unwrap();
     assert!(load_meta(&fake_video).is_some());
@@ -161,7 +174,21 @@ fn cursor_track_renders_transparent_mov_from_sidecar() {
         timeline_offset: 0.0,
     }];
     let res = render_cursor_track(
-        &ff, &out_mov, &spans, &[], &cfg, 320, 180, 0, 0, 320, 180, 30, 1.0, &dir, &|_| {},
+        &ff,
+        &out_mov,
+        &spans,
+        &[],
+        &cfg,
+        320,
+        180,
+        0,
+        0,
+        320,
+        180,
+        30,
+        1.0,
+        &dir,
+        &|_| {},
     )
     .expect("渲染光标轨道失败")
     .expect("应生成轨道文件");
@@ -169,10 +196,22 @@ fn cursor_track_renders_transparent_mov_from_sidecar() {
 
     // 用 ffmpeg 解码第 0.35s 帧为 rgba 原始字节，检查存在 alpha>200 的光标像素
     let mut cmd = Command::new(&ff);
-    cmd.arg("-hide_banner").arg("-loglevel").arg("error")
-        .arg("-ss").arg("0.35").arg("-i").arg(&res)
-        .arg("-frames:v").arg("1").arg("-f").arg("rawvideo").arg("-pix_fmt").arg("rgba").arg("pipe:1")
-        .stdout(Stdio::piped()).stderr(Stdio::null());
+    cmd.arg("-hide_banner")
+        .arg("-loglevel")
+        .arg("error")
+        .arg("-ss")
+        .arg("0.35")
+        .arg("-i")
+        .arg(&res)
+        .arg("-frames:v")
+        .arg("1")
+        .arg("-f")
+        .arg("rawvideo")
+        .arg("-pix_fmt")
+        .arg("rgba")
+        .arg("pipe:1")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null());
     no_window(&mut cmd);
     let out = cmd.output().unwrap();
     assert!(out.status.success(), "解码 qtrle 失败");

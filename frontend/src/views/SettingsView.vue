@@ -2,7 +2,10 @@
 import { ref, onMounted } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import { theme as currentTheme } from '../stores/theme.js'
-import { fps as recordFps, cameraPipEnabled, cameraPipPosition, CAMERA_POSITIONS } from '../stores/tray.js'
+import {
+  fps as recordFps, cameraPipEnabled, cameraPipPosition, cameraPipShape, cameraPipScale,
+  CAMERA_POSITIONS,
+} from '../stores/tray.js'
 import { invoke } from '../api'
 
 const activeGroup = ref('general')
@@ -202,10 +205,20 @@ async function runDiag() {
 
             <section class="card settings-card">
               <h2 class="section-title card-title">摄像头画中画</h2>
-              <p class="card-desc">仅在录制时真正启用摄像头才会显示画中画；当前版本摄像头采集尚未接入，配置会先保存。</p>
+              <p class="card-desc">形状和大小同时应用到桌面悬浮预览与录制成片；预览可拖动，右下角可缩放。</p>
               <div class="setting-row">
                 <div class="setting-info"><span class="setting-label">显示摄像头画中画</span><span class="setting-desc">关闭后即使启用摄像头也不显示</span></div>
                 <button class="switch" :class="{ on: cameraPipEnabled }" @click="cameraPipEnabled = !cameraPipEnabled"></button>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><span class="setting-label">画中画形状</span><span class="setting-desc">圆角矩形、直角矩形或圆形</span></div>
+                <select v-model="cameraPipShape" class="select narrow">
+                  <option value="round">圆角矩形</option><option value="rect">直角矩形</option><option value="circle">圆形</option>
+                </select>
+              </div>
+              <div class="setting-row">
+                <div class="setting-info"><span class="setting-label">画中画大小</span><span class="setting-desc">拖动调整，或在摄像头菜单选择预设</span></div>
+                <div><input type="range" v-model.number="cameraPipScale" min="0.6" max="1.8" step="0.05" /> <span class="font-data">{{ Math.round(cameraPipScale * 100) }}%</span></div>
               </div>
               <div class="setting-row">
                 <div class="setting-info"><span class="setting-label">画中画位置</span><span class="setting-desc">摄像头画面在视频中的九宫格位置</span></div>

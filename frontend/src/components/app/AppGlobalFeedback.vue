@@ -19,7 +19,7 @@ const emit = defineEmits(['navigate'])
       <span class="gt-check"><AppIcon name="check" :size="14" /></span>
       <span class="gt-text">
         <b>录制已归档到「{{ collections.find(c => c.id === registeredAsset.collectionId)?.name }}」</b>
-        <em class="font-data selectable">{{ registeredAsset.name }}</em>
+        <em class="font-data">{{ registeredAsset.name }}</em>
       </span>
       <button class="gt-link" @click="emit('navigate', 'library')">去素材库 →</button>
       <button class="gt-close" @click="clearRegistered()" aria-label="关闭">✕</button>

@@ -139,7 +139,7 @@ function remove(col) {
                     {{ col.name }}
                     <span v-if="col.builtin" class="col-tag font-data">DEFAULT</span>
                   </span>
-                  <span class="col-desc ellipsis selectable">{{ col.desc || '暂无说明' }}</span>
+                  <span class="col-desc ellipsis">{{ col.desc || '暂无说明' }}</span>
                 </template>
               </span>
               <span class="col-stats font-data">

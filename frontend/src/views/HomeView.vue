@@ -1,16 +1,18 @@
 <script setup>
-import { ref, computed } from 'vue'
+import { ref, computed, onMounted } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import NewProjectDialog from '../components/NewProjectDialog.vue'
-import { recentProjects, createProject, openProject } from '../stores/project.js'
+import { recentProjects, createProject, openProject, refreshProjects } from '../stores/project.js'
 import { collections, collectionStats, totalAssetCount } from '../stores/assets.js'
 
 const emit = defineEmits(['navigate', 'navigate-sub'])
 
 const showNewDialog = ref(false)
 
+onMounted(() => { void refreshProjects() })
+
 /** 首页最多展示的项目数，其余通过「查看全部」进入打开页 */
-const HOME_PROJECT_LIMIT = 5
+const HOME_PROJECT_LIMIT = 6
 const visibleProjects = computed(() => recentProjects.value.slice(0, HOME_PROJECT_LIMIT))
 
 const envItems = [
@@ -34,9 +36,9 @@ function onCreated(req) {
   emit('navigate', 'editor')
 }
 
-/** 打开已有项目：加载快照后跳转编辑器 */
-function onOpenProject(p) {
-  openProject(p.id)
+/** 打开已有项目：加载工程（屏幕 + 摄像头 + 独立音轨）后跳转编辑器 */
+async function onOpenProject(p) {
+  await openProject(p.id)
   emit('navigate', 'editor')
 }
 
@@ -125,8 +127,8 @@ function goOpen(sub = 'project') {
                 <div v-if="!p.thumb" class="thumb-lines"><i></i><i></i><i></i></div>
               </div>
               <div class="project-info">
-                <div class="project-name ellipsis selectable">{{ p.name }}</div>
-                <div class="project-meta font-data ellipsis selectable">{{ p.meta }}</div>
+                <div class="project-name ellipsis">{{ p.name }}</div>
+                <div class="project-meta font-data ellipsis">{{ p.meta }}</div>
                 <div class="project-updated"><AppIcon name="clock" :size="12" /> {{ p.updated }}</div>
               </div>
             </button>
@@ -147,7 +149,7 @@ function goOpen(sub = 'project') {
               <span class="env-check"><AppIcon :name="e.ok ? 'check' : 'warn'" :size="14" /></span>
               <span class="env-text">
                 <span class="env-label">{{ e.label }}</span>
-                <span class="env-detail font-data selectable">{{ e.detail }}</span>
+                <span class="env-detail font-data">{{ e.detail }}</span>
               </span>
               <span class="env-state" :class="{ ok: e.ok }">{{ e.ok ? 'OK' : 'MISS' }}</span>
             </div>

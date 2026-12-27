@@ -49,13 +49,64 @@ pub(crate) fn hide_bar_and_show_main(app: &AppHandle) {
 /// 显示独立悬浮录制条：主窗口真正隐藏，显示原生 Win32 悬浮条。
 /// 悬浮条使用 `SetWindowDisplayAffinity(WDA_EXCLUDEFROMCAPTURE)` 排除屏幕捕获，
 /// 录出的视频里该位置什么都不留（不再使用 WebView2 窗口，见 bar.rs 顶部说明）。
+/// `theme` 用于让悬浮条跟随应用主题（light / dark / midnight）。
 #[tauri::command]
-pub(crate) fn show_recorder_bar(app: AppHandle) -> Result<(), String> {
+pub(crate) fn show_recorder_bar(app: AppHandle, theme: Option<String>) -> Result<(), String> {
     if let Some(main) = app.get_webview_window("main") {
         let _ = main.hide();
     }
+    if let Some(theme) = theme {
+        bar::set_theme(&theme);
+    }
     bar::show(&app);
     Ok(())
+}
+
+/// 运行中切换悬浮条主题（用户录制过程中改了主题）
+#[tauri::command]
+pub(crate) fn set_bar_theme(theme: String) {
+    bar::set_theme(&theme);
+}
+
+/// 前端把当前录制参数推送给原生悬浮条：
+/// 待机态可以直接在条上切换录制源 / 麦克风 / 倒计时，并由红色录制钮启动录制。
+#[tauri::command]
+pub(crate) fn set_bar_settings(
+    fps: u32,
+    quality: String,
+    mic: bool,
+    countdown: u32,
+    display: Option<usize>,
+    source_label: Option<String>,
+    displays: Option<Vec<String>>,
+    system_audio: bool,
+    system_audio_device: Option<String>,
+    camera: bool,
+    camera_position: Option<String>,
+    camera_shape: Option<String>,
+    camera_scale: Option<f32>,
+    camera_preview_visible: bool,
+    mic_device: Option<String>,
+    camera_device: Option<String>,
+) {
+    bar::set_settings(bar::BarSettings {
+        fps,
+        quality,
+        mic,
+        countdown,
+        display,
+        source_label,
+        displays,
+        system_audio,
+        system_audio_device,
+        camera,
+        camera_position,
+        camera_shape,
+        camera_scale,
+        camera_preview_visible,
+        mic_device,
+        camera_device,
+    });
 }
 
 /// 隐藏悬浮录制条并恢复主窗口
@@ -149,11 +200,16 @@ pub(crate) fn run() {
             }
 
             // ---------- 系统托盘：显示/隐藏、录制开关、退出 ----------
-            let item_toggle = MenuItem::with_id(app, "tray_toggle", "显示 / 隐藏主窗口", true, None::<&str>)?;
-            let item_hide = MenuItem::with_id(app, "tray_hide", "最小化到托盘", true, None::<&str>)?;
-            let item_record = MenuItem::with_id(app, "tray_record", "开始 / 停止录制", true, None::<&str>)?;
-            let item_quit = MenuItem::with_id(app, "tray_quit", "退出 Recordly", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&item_toggle, &item_hide, &item_record, &item_quit])?;
+            let item_toggle =
+                MenuItem::with_id(app, "tray_toggle", "显示 / 隐藏主窗口", true, None::<&str>)?;
+            let item_hide =
+                MenuItem::with_id(app, "tray_hide", "最小化到托盘", true, None::<&str>)?;
+            let item_record =
+                MenuItem::with_id(app, "tray_record", "开始 / 停止录制", true, None::<&str>)?;
+            let item_quit =
+                MenuItem::with_id(app, "tray_quit", "退出 Recordly", true, None::<&str>)?;
+            let menu =
+                Menu::with_items(app, &[&item_toggle, &item_hide, &item_record, &item_quit])?;
             let icon = app
                 .default_window_icon()
                 .cloned()
@@ -234,9 +290,15 @@ pub(crate) fn run() {
             crate::library::get_storage_folders,
             crate::library::open_storage_folder,
             crate::library::choose_storage_folder,
+            crate::project::list_projects,
+            crate::project::open_project,
+            crate::project::delete_project,
+            crate::project::rename_project,
             exit_app,
             show_recorder_bar,
             hide_recorder_bar,
+            set_bar_theme,
+            set_bar_settings,
         ])
         .run(context)
         .expect("error while running tauri application");

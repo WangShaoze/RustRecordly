@@ -2,6 +2,7 @@ use crate::cursor;
 use crate::media::{gen_thumbnail, parse_duration};
 use crate::paths::{cache_dir, videos_dir};
 use crate::process::{boot_log, no_window};
+use crate::recording::{camera_meta_path, camera_output_path};
 use crate::state::AppState;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -12,6 +13,14 @@ use tauri::State;
 use std::os::windows::process::CommandExt;
 
 #[derive(Serialize, Clone)]
+pub(crate) struct RecordingCameraMeta {
+    path: String,
+    position: String,
+    shape: String,
+    scale: f64,
+}
+
+#[derive(Serialize, Clone)]
 pub(crate) struct RecordingMeta {
     path: String,
     name: String,
@@ -20,6 +29,8 @@ pub(crate) struct RecordingMeta {
     modified: String,
     created: String,
     has_audio: bool,
+    media_kind: String,
+    camera: Option<RecordingCameraMeta>,
 }
 
 #[tauri::command]
@@ -30,20 +41,42 @@ pub(crate) fn list_recordings(state: State<AppState>) -> Vec<RecordingMeta> {
     if let Ok(entries) = std::fs::read_dir(&dir) {
         for entry in entries.flatten() {
             let p = entry.path();
-            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("");
-            if !matches!(ext.to_ascii_lowercase().as_str(), "mp4" | "mkv" | "webm") {
+            // 项目文件夹（含 screen/camera/音轨/工程文件）由 list_projects 展示，
+            // 素材库只扫描散落的旧媒体文件，避免同一段录制出现两次。
+            if p.is_dir() {
                 continue;
             }
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
+            let media_kind =
+                if matches!(ext.as_str(), "mp3" | "wav" | "m4a" | "aac" | "ogg" | "flac") {
+                    "audio"
+                } else if matches!(ext.as_str(), "mp4" | "mkv" | "webm") {
+                    "video"
+                } else {
+                    continue;
+                };
             let meta = entry.metadata().ok();
             let modified = meta
                 .as_ref()
                 .and_then(|m| m.modified().ok())
                 .map(|t| chrono::DateTime::<chrono::Local>::from(t).to_rfc3339())
                 .unwrap_or_default();
-            // 缩略图缓存（按文件名）；seek 取帧失败时退回第 0 帧（短视频兜底）
-            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("v").to_owned();
+            // 摄像头文件是主录屏的关联轨，不作为另一条独立素材重复展示。
+            let stem = p
+                .file_stem()
+                .and_then(|s| s.to_str())
+                .unwrap_or("v")
+                .to_owned();
+            if media_kind == "video" && stem.ends_with("-camera") {
+                continue;
+            }
+            // 缩略图缓存（按文件名）；音频没有画面，不生成空缩略图。
             let thumb_path = cache_dir().join(format!("rec_{stem}.png"));
-            if !thumb_path.exists() {
+            if media_kind == "video" && !thumb_path.exists() {
                 if !gen_thumbnail(&state.ffmpeg, &p, &thumb_path, Some("0.5")) {
                     let _ = std::fs::remove_file(&thumb_path);
                     gen_thumbnail(&state.ffmpeg, &p, &thumb_path, None);
@@ -79,6 +112,31 @@ pub(crate) fn list_recordings(state: State<AppState>) -> Vec<RecordingMeta> {
                 .and_then(|m| m.created().ok())
                 .map(|t| chrono::DateTime::<chrono::Local>::from(t).to_rfc3339())
                 .unwrap_or_default();
+            let camera_path = camera_output_path(&p);
+            let camera = if media_kind == "video" && camera_path.is_file() {
+                let value = std::fs::read_to_string(camera_meta_path(&p))
+                    .ok()
+                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
+                Some(RecordingCameraMeta {
+                    path: camera_path.to_string_lossy().into_owned(),
+                    position: value
+                        .as_ref()
+                        .and_then(|v| v["position"].as_str())
+                        .unwrap_or("bottomRight")
+                        .to_owned(),
+                    shape: value
+                        .as_ref()
+                        .and_then(|v| v["shape"].as_str())
+                        .unwrap_or("round")
+                        .to_owned(),
+                    scale: value
+                        .as_ref()
+                        .and_then(|v| v["scale"].as_f64())
+                        .unwrap_or(1.0),
+                })
+            } else {
+                None
+            };
             list.push(RecordingMeta {
                 path: p.to_string_lossy().into_owned(),
                 name: p
@@ -86,10 +144,16 @@ pub(crate) fn list_recordings(state: State<AppState>) -> Vec<RecordingMeta> {
                     .map(|s| s.to_string_lossy().into_owned())
                     .unwrap_or_default(),
                 duration,
-                thumb: thumb_path.to_string_lossy().into_owned(),
+                thumb: if media_kind == "video" {
+                    thumb_path.to_string_lossy().into_owned()
+                } else {
+                    String::new()
+                },
                 modified,
                 created,
                 has_audio,
+                media_kind: media_kind.to_owned(),
+                camera,
             });
         }
     }
@@ -99,7 +163,12 @@ pub(crate) fn list_recordings(state: State<AppState>) -> Vec<RecordingMeta> {
 #[tauri::command]
 pub(crate) fn pick_video() -> Option<String> {
     rfd::FileDialog::new()
-        .add_filter("视频文件", &["mp4", "mkv", "webm", "avi", "mov"])
+        .add_filter(
+            "媒体文件",
+            &[
+                "mp4", "mkv", "webm", "avi", "mov", "mp3", "wav", "m4a", "aac", "ogg", "flac",
+            ],
+        )
         .pick_file()
         .map(|p| p.to_string_lossy().into_owned())
 }
@@ -109,20 +178,25 @@ pub(crate) fn pick_video() -> Option<String> {
 #[tauri::command]
 pub(crate) fn import_video() -> Option<String> {
     let src = rfd::FileDialog::new()
-        .add_filter("视频文件", &["mp4", "mkv", "webm"])
+        .add_filter(
+            "媒体文件",
+            &[
+                "mp4", "mkv", "webm", "mp3", "wav", "m4a", "aac", "ogg", "flac",
+            ],
+        )
         .pick_file()?;
     let ext = src
         .extension()
         .and_then(|e| e.to_str())
         .unwrap_or("mp4")
         .to_ascii_lowercase();
-    if !matches!(ext.as_str(), "mp4" | "mkv" | "webm") {
+    if !matches!(
+        ext.as_str(),
+        "mp4" | "mkv" | "webm" | "mp3" | "wav" | "m4a" | "aac" | "ogg" | "flac"
+    ) {
         return None;
     }
-    let stem = src
-        .file_stem()
-        .and_then(|s| s.to_str())
-        .unwrap_or("import");
+    let stem = src.file_stem().and_then(|s| s.to_str()).unwrap_or("import");
     let dir = videos_dir();
     let mut dest = dir.join(format!("{stem}.{ext}"));
     let mut i = 1;
@@ -155,7 +229,13 @@ pub(crate) fn save_overlay_png(path: String, data_url: String) -> Result<String,
         .map_err(|e| format!("PNG 解码失败：{e}"))?;
     let safe_name: String = path
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let out = cache_dir().join(format!("overlay_{safe_name}.png"));
     std::fs::write(&out, &bytes).map_err(|e| format!("保存叠加图失败：{e}"))?;
@@ -166,19 +246,32 @@ pub(crate) fn save_overlay_png(path: String, data_url: String) -> Result<String,
 #[tauri::command]
 pub(crate) fn save_annotation_image(name: String, data_url: String) -> Result<String, String> {
     use base64::Engine;
-    let comma = data_url.find(',').ok_or_else(|| "非法图片 data URL".to_owned())?;
+    let comma = data_url
+        .find(',')
+        .ok_or_else(|| "非法图片 data URL".to_owned())?;
     let mime = &data_url[..comma];
-    let ext = if mime.contains("jpeg") { "jpg" }
-        else if mime.contains("gif") { "gif" }
-        else if mime.contains("webp") { "webp" }
-        else { "png" };
+    let ext = if mime.contains("jpeg") {
+        "jpg"
+    } else if mime.contains("gif") {
+        "gif"
+    } else if mime.contains("webp") {
+        "webp"
+    } else {
+        "png"
+    };
     let b64 = &data_url[comma + 1..];
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64)
         .map_err(|e| format!("图片解码失败：{e}"))?;
     let safe_name: String = name
         .chars()
-        .map(|c| if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' { c } else { '_' })
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.' {
+                c
+            } else {
+                '_'
+            }
+        })
         .collect();
     let out = cache_dir().join(format!("ann_{safe_name}.{ext}"));
     std::fs::write(&out, &bytes).map_err(|e| format!("保存标注图片失败：{e}"))?;
@@ -268,7 +361,10 @@ pub(crate) fn delete_recording(path: String) -> bool {
         .and_then(|e| e.to_str())
         .unwrap_or("")
         .to_ascii_lowercase();
-    if !matches!(ext.as_str(), "mp4" | "mkv" | "webm") {
+    if !matches!(
+        ext.as_str(),
+        "mp4" | "mkv" | "webm" | "mp3" | "wav" | "m4a" | "aac" | "ogg" | "flac"
+    ) {
         return false;
     }
     if std::fs::remove_file(&p).is_err() {
@@ -279,6 +375,8 @@ pub(crate) fn delete_recording(path: String) -> bool {
         let _ = std::fs::remove_file(cache_dir().join(format!("rec_{stem}.png")));
     }
     let _ = std::fs::remove_file(cursor::cursor_meta_path(&p));
+    let _ = std::fs::remove_file(camera_output_path(&p));
+    let _ = std::fs::remove_file(camera_meta_path(&p));
     true
 }
 
@@ -312,15 +410,31 @@ pub(crate) fn rename_recording(path: String, new_name: String) -> Option<String>
     if target.exists() && target != p {
         return None;
     }
+    let old_camera = camera_output_path(&p);
+    let old_camera_meta = camera_meta_path(&p);
     std::fs::rename(&p, &target).ok()?;
+    if old_camera.exists() {
+        let _ = std::fs::rename(&old_camera, camera_output_path(&target));
+    }
+    if old_camera_meta.exists() {
+        let _ = std::fs::rename(&old_camera_meta, camera_meta_path(&target));
+    }
     // 同步重命名鼠标轨迹 sidecar
     let old_sidecar = cursor::cursor_meta_path(&p);
     if old_sidecar.exists() {
         let _ = std::fs::rename(&old_sidecar, cursor::cursor_meta_path(&target));
     }
     // 同步更新缩略图缓存名
-    let old_stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_owned();
-    let new_stem = target.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_owned();
+    let old_stem = p
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_owned();
+    let new_stem = target
+        .file_stem()
+        .and_then(|s| s.to_str())
+        .unwrap_or("")
+        .to_owned();
     let old_thumb = cache_dir().join(format!("rec_{old_stem}.png"));
     if old_thumb.exists() {
         let _ = std::fs::rename(&old_thumb, cache_dir().join(format!("rec_{new_stem}.png")));
@@ -332,10 +446,7 @@ pub(crate) fn rename_recording(path: String, new_name: String) -> Option<String>
 pub(crate) fn get_storage_folders() -> Vec<String> {
     vec![
         videos_dir().to_string_lossy().into_owned(),
-        videos_dir()
-            .join("Projects")
-            .to_string_lossy()
-            .into_owned(),
+        videos_dir().join("Projects").to_string_lossy().into_owned(),
     ]
 }
 
