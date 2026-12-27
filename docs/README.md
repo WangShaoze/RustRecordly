@@ -1,6 +1,6 @@
 # Recordly-Rust 项目说明
 
-> 版本：`0.2.0`　|　当前平台：Windows（x64）　|　目标平台：Windows / macOS / Linux　|　更新时间：2026-12-26
+> 版本：`0.2.0`　|　当前平台：Windows（x64）　|　目标平台：Windows / macOS / Linux　|　更新时间：2026-12-27
 > 一句话定位：**本地优先的桌面录屏与视频剪辑工具**，录制 → 素材归档 → 时间轴编辑 → 预览 → MP4/GIF 导出，核心创作流程在本机完成，无需登录。
 > 产品目标：在保留本地优先原则的前提下，对齐 GitHub 原版的跨平台录制、编辑、导出、本地自动化与系统体验；不引入账号、云分享、评论协作、订阅支付或许可证门控。
 
@@ -12,12 +12,12 @@
 
 本项目是对 GitHub 开源桌面录屏软件 **Recordly 2.0**（原版为 Electron + React/TypeScript 架构）的 Rust 复刻实践。目标是在保留原版核心体验的前提下，用更轻量的技术栈实现一条完整可用的本地创作闭环：
 
-- **录制**：屏幕采集（ddagrab / DXGI Desktop Duplication，原生排除悬浮条）+ 麦克风采集（dshow），支持暂停/继续/停止/丢弃，倒计时与原生 Win32 悬浮录制条；录制时同步采集鼠标轨迹与点击元数据（`.cursor.json`），画面不烧死系统光标；
-- **素材管理**：录制产物自动归档到 `%LOCALAPPDATA%\com.recordly.rust\videos`，支持素材集分组、磁盘导入、单项与批量删除；
+- **录制**：屏幕采集走 ddagrab（可选显示器）；窗口采集（gdigrab `hwnd`）与区域框选已由原生悬浮条菜单提供，主窗口「窗口录制 / 区域录制」按钮仍是禁用占位；麦克风与系统声音各自独立成轨（`mic.m4a` / `system.m4a`，WASAPI 回环优先匹配同声卡 dshow 设备）；摄像头独立轨并提供悬浮预览；支持暂停/继续/停止/丢弃、倒计时与原生 Win32 悬浮录制条（含录制源/设备菜单、摄像头形状与大小切换）；录制时同步采集鼠标轨迹与点击元数据（`.cursor.json`），画面不烧死系统光标；
+- **素材管理**：录制产物自动归档到 `%LOCALAPPDATA%\com.recordly.rust\videos`，支持素材集分组与重命名、磁盘导入、筛选/排序/分页、多选与单项/批量删除；单个录制素材的物理重命名、回收站与真正的重链接尚未实现（现有「重链接」仅重新探测元数据）；
 - **核心动效（对标原版 Recordly）**：按鼠标点击位置聚类**自动生成缩放片段**（焦点居中、平滑放大/回缩、不露黑边），支持手动缩放与倍率/焦点编辑；支持 8 种光标样式、光标大小/平滑/回弹/闲置隐藏，以及 6 种点击特效（圆点/圆环/涟漪/聚光灯/放射线/双环）的颜色/大小/不透明度/时长配置；
-- **编辑**：真实多轨时间轴，片段裁剪、分割、变速、静音、音量调节与片段级撤销重做；已有片段移动逻辑但尚未接入 UI；字幕、标注、缩放图层与场景背景面板仍需补齐交互和一致性；
-- **导出**：FFmpeg 真实渲染 MP4 / GIF，可烧录缩放、光标、点击特效、字幕和标注，支持画面背景与进度反馈；导出编码档位、动态效果和部分场景参数尚未真实接通；
-- **项目持久化**：已有 `.recordly` 读写函数与临时文件机制，但磁盘工程入口、完整字段保存和严格原子覆盖仍待补齐。
+- **编辑**：真实多轨时间轴（录屏 + 摄像头 + 麦克风 + 系统声音 + 字幕 + 缩放；标注只存在于左侧面板，没有时间轴轨道），片段裁剪、分割、复制、变速、静音、音量调节与撤销重做（撤销只覆盖录屏片段和媒体片段，不含字幕与标注），支持 Ctrl+S 保存、Ctrl+D 复制、S 分割等快捷键；片段左右移动命令已实现但尚未接入界面；场景面板可选图片/视频/颜色预设并调节内边距、模糊、阴影、圆角与裁剪，但导出只读取其中部分参数（视频预设仍是静态渐变）；
+- **导出**：FFmpeg 真实渲染 MP4 / GIF，可烧录缩放、光标、点击特效、摄像头与多音轨混音、画面背景与进度反馈；编码「快速/均衡/画质」三档不生效，实际固定为 `libx264 veryfast crf20`；设置页「硬件加速」开关同样不影响导出；预览与成片在背景模糊、裁剪、字幕动画等细节上尚未完全一致；
+- **项目持久化**：`.recordly` 读写、录制后自动生成初始工程、返回首页自动保存、Ctrl+S、工具栏保存与导出成功后保存均已接通；保存使用同目录临时文件 + `MoveFileExW` 原子替换，失败时保留原文件；设置页的「自动保存 / 崩溃恢复」开关不会产生定期快照，崩溃恢复能力尚未实现。
 
 当前实现与原版的逐项差异见本目录的[功能差异分析](与GitHub原版功能差异分析.md)；最终范围与验收口径见[功能对齐需求契约](../.claude/artifacts/designs/cross-platform-local-parity.md)。
 
@@ -55,22 +55,34 @@
 
 ```text
 RustRecordly/
-├── frontend/          # 真实应用前端（Vue3 + Vite，端口固定 1420）
-│   └── src/
-│       ├── api.js     # Tauri IPC 封装与环境检测
-│       ├── views/     # Home / Record / Editor / Library / Open / Settings
-│       ├── components/# WindowControls / AssetLibrary / ConfirmDialog 等
-│       └── stores/    # project / assets / editor / overlays / cursor / tray / theme
-├── src-tauri/         # Rust 后端与 Tauri 配置
-│   ├── src/main.rs    # 后端：命令注册、录制会话、FFmpeg 录制/导出管线、托盘
-│   ├── src/bar.rs     # 原生 Win32 GDI 悬浮录制条（WDA_EXCLUDEFROMCAPTURE 排除捕获）
-│   ├── src/cursor.rs  # 鼠标遥测采样、缩放模型、光标/点击特效软件渲染与透明轨道编码
-│   ├── capabilities/  # 窗口权限声明
+├── frontend/                    # 真实应用前端（Vue3 + Vite，端口固定 1420）
+│   ├── src/
+│   │   ├── api.js               # Tauri IPC 封装与环境检测
+│   │   ├── views/               # Home / Record / Editor / Library / Open / Settings
+│   │   ├── components/          # 通用组件；projects/ 项目与录制列表；editor/ 编辑器面板
+│   │   ├── composables/         # 流程组合函数：editor/ 编辑流程、recorder/ 录制流程
+│   │   ├── stores/              # editor（timeline/media/clips/export）、cursor、project、assets 等
+│   │   └── styles/              # 主题与全局样式
+│   └── tests/                   # Node 原生测试（npm test），覆盖工程保存、场景配置与导航状态
+├── src-tauri/                   # Rust 后端与 Tauri 配置
+│   ├── src/main.rs              # 入口：模块声明与命令注册
+│   ├── src/window.rs            # 主窗口初始化、系统托盘、命令注册表
+│   ├── src/capture.rs           # 录制启动：采集模式选择与设备解析
+│   ├── src/recording/           # args / process / segments / session：FFmpeg 录制会话
+│   ├── src/exporter/            # plan / filters / cursor / process / pipeline：导出管线
+│   ├── src/cursor/              # 遥测采样、缩放模型、软件光栅化与透明轨道编码
+│   ├── src/bar/                 # 原生 Win32 悬浮条：window / draw / view / region / camera_preview / ffi
+│   ├── src/library.rs、library/ # 素材库命令与列表扫描
+│   ├── src/project.rs、project/ # 工程读写、原子保存、项目列表与打开
+│   ├── src/file_store.rs        # 同目录临时文件 + MoveFileExW 原子替换
+│   ├── src/diagnostics.rs       # FFmpeg 状态、音频设备枚举与录制自检
+│   ├── src/tests.rs、tests/     # 集成测试：参数、录制、导出、光标、真实鼠标
+│   ├── capabilities/            # 窗口权限声明
 │   ├── tauri.conf.json
 │   └── Cargo.toml
-├── prototype/         # UI 原型工程（独立可运行，用于界面迭代验证）
-├── tools/ffmpeg.exe   # 随包分发的 FFmpeg（构建时复制到 exe 同级 tools/）
-└── doc/               # 当前项目说明与原版功能差异分析
+├── prototype/                   # UI 原型工程（独立可运行，用于界面迭代验证）
+├── tools/ffmpeg.exe             # 随包分发的 FFmpeg（构建时复制到 exe 同级 tools/）
+└── docs/                        # 当前项目说明与原版功能差异分析
 ```
 
 ---
@@ -85,29 +97,32 @@ RustRecordly/
 |---|---|---|
 | 桌面框架与窗口控制 | ✅ | 无系统标题栏，自定义最小化/最大化/关闭；编辑器工具栏与主标题栏按钮规格统一；托盘常驻、关闭时可选「保留托盘 / 直接退出」 |
 | 环境检测与诊断 | ✅ | 启动探测 FFmpeg；设置页提供 `diagnose_recording` 阶梯式录制自检 |
-| 录制管线 | ✅ | ddagrab（DXGI Desktop Duplication）+ dshow 麦克风；`RecordingSession` 分段模型支持暂停/继续/停止；`draw_mouse=0` 配合鼠标轨迹重建；鼠标轨迹与点击写入同名 `.cursor.json`；`-movflags +faststart` |
-| 悬浮录制条 | ✅ | 原生 Win32 GDI 圆角悬浮条（非 WebView），`WDA_EXCLUDEFROMCAPTURE` 真正从录像剔除（显隐后先重置 0 再设 0x11 防黑块）；停止/丢弃由后端完成后再恢复主窗口 |
-| 自动缩放与光标动效 | 部分完成 | 点击聚类自动生成缩放区间；焦点安全区约束 + smoothstep 平滑出入；8 种光标样式/6 种点击特效及参数调节；基础预览与导出共用缩放和轨迹模型，但非 30fps、重叠缩放等边界仍未统一；录制结束自动进入编辑器 |
-| 素材库与项目管理 | 部分完成 | 磁盘扫描真实录像、素材集归档、磁盘导入、打开项目/从录制创建项目、单项与批量删除已接入；合集过滤、重命名、重定位和录制派生项目保存仍存在断链 |
-| 时间轴编辑器 | 部分完成 | 片段裁剪/分割/变速/静音/音量与片段级撤销重做已接入；移动逻辑未接 UI，字幕/标注/缩放的历史与拖拽交互待补；已有场景背景与光标参数面板 |
-| 导出与项目文件 | 部分完成 | 真实 FFmpeg 渲染 MP4/GIF；`.recordly` 读写函数和原生选择器已存在，但 UI 入口、完整字段、编码参数和严格原子覆盖仍需补齐 |
+| 录制管线 | 部分完成 | 全屏 ddagrab（可选显示器）、窗口 gdigrab `hwnd` 与区域框选均已由悬浮条菜单接通；主窗口的窗口/区域按钮仍禁用且 `tray.js` 写死 `regionEnabled:false`；麦克风与系统声音独立成轨、摄像头独立轨；`RecordingSession` 分段模型支持暂停/继续/停止；`draw_mouse=0` 配合鼠标轨迹重建；鼠标轨迹与点击写入同名 `.cursor.json`；录制结束自动生成工程并进入编辑器；`-movflags +faststart` |
+| 悬浮录制条 | ✅ | 原生 Win32 GDI 圆角悬浮条（非 WebView），`WDA_EXCLUDEFROMCAPTURE` 真正从录像剔除（显隐后先重置 0 再设 0x11 防黑块）；录制源（显示器/窗口/区域）、麦克风、系统声音、摄像头、倒计时菜单；摄像头悬浮预览支持九宫格定位、形状与缩放；停止/丢弃由后端完成后恢复主窗口 |
+| 自动缩放与光标动效 | 部分完成 | 点击聚类自动生成缩放区间；焦点安全区约束 + smoothstep 平滑出入；8 种光标样式/6 种点击特效及参数调节；预览与导出共用缩放和轨迹模型，但非 30fps、重叠缩放等边界仍未统一 |
+| 素材库与项目管理 | 部分完成 | 磁盘扫描真实录像、素材集分组与重命名、磁盘导入、筛选/排序/分页、多选、单项与批量删除；单个素材重命名、回收站、真正的重链接尚未实现 |
+| 时间轴编辑器 | 部分完成 | 多轨（录屏/摄像头/麦克风/系统声音/字幕/缩放，标注不上时间轴）；裁剪/分割/复制/变速/静音/音量与撤销重做（不含字幕/标注）；Ctrl+S 保存、Ctrl+D 复制、S 分割等快捷键；片段左右移动命令已实现但未接界面 |
+| 导出与项目文件 | 部分完成 | 真实 FFmpeg 渲染 MP4/GIF，支持摄像头与多音轨混音、缩放/光标/点击特效、背景与分阶段进度；工程保存已改为原子替换，返回首页/快捷键/导出成功均会保存；编码三档与硬件加速开关不生效（固定 `libx264 veryfast crf20`）；无定期快照与崩溃恢复 |
 
 ### 2.2 验证记录
 
-- `cargo check --offline` 与 `npm run build` 均通过，编译告警已清零。
-- 安装版端到端实测：启动 → 录 8s → 暂停 → 继续 → 录 4s → 停止，产出 **14.66s / 1920×1080 / h264 + AAC / 615KB** 的成片，暂停分片拼接正确。
-- 安装包 `RustRecordly_0.2.0_x64-setup.exe` 静默安装后布局为 `rust-recordly.exe` + `tools/ffmpeg.exe` + `uninstall.exe`，`find_ffmpeg()` 能正确命中随包 FFmpeg。
+- 提交 `30e4a16` 后的本轮验证：`npm test` **14/14 通过**（含场景默认值、场景配置持久化、音频轨道映射回归），`npm run build` 通过。
+- 结构约束抽查：`main.rs` 32 行；本轮扫描 `src-tauri/src` 与 `frontend/src` 未发现超过 500 行的源文件；函数长度未逐项复验。
+- 历史记录（提交 `ed85665`，本轮未复验，仅作当时快照）：`cargo fmt --all -- --check`、`cargo clippy --all-targets -- -D warnings`、`cargo test -- --test-threads=1`（22/22）、`npm test`（9/9）、`npm run build` 通过；安装版实测产出 14.66s / 1920×1080 / h264 + AAC 成片。
 - 已内置 `RECORDLY_SELFTEST=1` 自检开关，可在真实 Tauri 进程中脱离前端页面验证录制链路。
+
+> 前端测试数量会随用例补充变化，以上数字只对应所列提交；Rust 侧测试依赖真实录屏/摄像头/鼠标设备，未在本轮重新执行。
 
 ### 2.3 当前限制与后续对齐方向
 
 以下是 `0.2.0` 当前工作区的限制，不是最终产品边界：
 
-- **平台与采集**：当前仅支持 Windows 主显示器全屏录制；macOS/Linux、窗口/区域与多显示器 UI、系统回环音频、独立麦克风轨和摄像头链路尚待实现或接通。
-- **保存与可信度**：录制派生项目保存、自动保存、完整工程字段持久化、原子覆盖和磁盘工程入口仍需修复；预览与导出在背景、裁剪、字幕动画、标注和音频等方面尚未完全一致。
-- **编辑与动效**：片段重排/合并、区间删除与变速、外部音频、多选吸附、完整撤销重做，以及高级缩放、系统光标形状和真实隐私遮挡仍待补齐。
-- **字幕与智能化**：本地 ASR、词级时间戳、多语言字幕轨和自动敏感信息检测尚未实现。鼠标轨迹与光标特效只对带有 `.cursor.json` 的新录像生效；外部导入视频没有轨迹时不会凭空生成光标。
-- **自动化与系统能力**：本地 MCP / CLI、国际化、自定义快捷键和自动更新尚未实现。
+- **平台与采集**：当前仅支持 Windows；macOS/Linux 原生适配未开始；多显示器选择已在悬浮条接通，但主窗口录制页的窗口/区域按钮仍禁用，跨屏合并录制与窗口跟随缩放仍待完善。
+- **保存与可信度**：返回首页、Ctrl+S、工具栏与导出成功都会保存，但设置页「自动保存 / 崩溃恢复」开关没有定期快照行为，崩溃恢复未实现；工程以时间轴快照为主，上游 `.recordly` v2/v3 迁移未实现；预览与导出在背景模糊、裁剪、字幕动画、标注和音频细节上尚未完全一致。
+- **编辑与动效**：片段左右移动命令未接入界面；区间删除与变速、片段合并、多选吸附、外部音频、分离音频、淡入淡出与归一化未实现；标注不显示在时间轴轨道上，撤销重做不覆盖字幕与标注；连续运镜、运动模糊、系统光标形状读取和真实隐私遮挡未实现；非 30fps 与重叠缩放边界未统一。
+- **导出与设置真实性**：编码「快速/均衡/画质」三档与「硬件加速」开关不改变实际输出（固定 `libx264 veryfast crf20`）；设置页部分开关（自动保存、崩溃恢复、倒计时、麦克风）只写 localStorage，不驱动后端行为。
+- **字幕与智能化**：本地 ASR、词级时间戳、多语言字幕轨与自动敏感信息检测尚未实现，字幕需手动录入；鼠标轨迹与光标特效只对带有 `.cursor.json` 的新录像生效，外部导入视频不会凭空生成光标。
+- **自动化与系统能力**：本地 MCP / CLI、国际化、自定义快捷键和自动更新尚未实现；后端注册的 `primary_resolution`、`make_thumbnail`、`pick_video`、`reveal_path`、`list_audio_devices`、`rename_recording`、`choose_storage_folder` 七个命令目前没有前端调用。
 - **明确不做**：账号登录、云分享、评论协作、订阅支付与许可证门控不属于产品目标；现有假分享链接等误导性入口应移除，而不是补接云服务。
 
 完整差距、证据和分阶段目标见[功能差异分析](与GitHub原版功能差异分析.md)。
@@ -120,7 +135,7 @@ RustRecordly/
 
 | 依赖 | 版本 / 说明 |
 |---|---|
-| Rust（rustup） | 1.100+，edition 2021 |
+| Rust（rustup） | 稳定版，建议 1.77 及以上（`Cargo.toml` 使用 edition 2021，未声明 `rust-version`） |
 | Node.js + npm | LTS 22+ |
 | Microsoft C++ Build Tools | 勾选「使用 C++ 的桌面开发」+ Windows SDK |
 | WebView2 Runtime | Win11 内置；Win10 需另行安装 |
@@ -179,7 +194,29 @@ src-tauri/target/release/bundle/nsis/RustRecordly_0.2.0_x64-setup.exe
 
 前端 localStorage 保存项目记录（`rl_projects`）、素材集归档（`rl_collections`）、主题与侧边栏折叠状态。
 
-### 3.5 常见问题
+### 3.5 测试与静态检查
+
+```bash
+# 前端：工程保存、删除确认与导航状态回归（Node 原生 test，无额外依赖）
+cd frontend
+npm test
+
+# 后端：格式化、静态检查与全量测试（单线程避免录屏/摄像头/鼠标用例争用设备）
+cd src-tauri
+cargo fmt --all -- --check
+cargo clippy --all-targets -- -D warnings
+cargo test -- --test-threads=1
+```
+
+### 3.6 代码组织约定
+
+- 单个源文件不超过 **500 个物理行**；一个文件只承担一个主要职责。
+- 单个函数以 **40 行以内**为目标、**60 行为硬上限**；缩进不超过 3 层，参数不超过 4 个。
+- 超过限制时按业务职责拆分模块（Rust 采用「原文件 + 同名目录子模块」），不按行数机械切段，也不靠压缩语句规避。
+- 多参数入口使用有领域含义的参数对象（如 `StartParams`、`BarSettingsInput`、`CursorRenderRequest`、`ZoomPanRequest`）。
+- Rust 使用 `cargo fmt` 默认风格；前端沿用现有风格；代码注释使用中文并解释原因而非复述代码。
+
+### 3.7 常见问题
 
 - **构建报 Cargo 缓存锁**：确认没有残留的 `cargo build` 进程占用锁后再重试。
 - **录制不出画面 / 只录到 1 秒**：检查是否有残留 `ffmpeg.exe` 占用 gdigrab 设备，结束残留进程；设置页「录制自检」可查看逐档启动尝试结果。
@@ -194,6 +231,6 @@ src-tauri/target/release/bundle/nsis/RustRecordly_0.2.0_x64-setup.exe
 |---|---|
 | [与GitHub原版功能差异分析.md](与GitHub原版功能差异分析.md) | 以固定原版 commit 为基线的逐项差异、证据等级、当前限制与改进优先级 |
 | [功能对齐需求契约](../.claude/artifacts/designs/cross-platform-local-parity.md) | 已确认的全平台本地功能范围、排除项、边界与二值验收条件 |
-| [ADR 0001](../docs/adr/0001-cross-platform-local-parity.md) | 采用 Windows / macOS / Linux、本地优先全量对齐目标的架构决策 |
+| [ADR 0001](adr/0001-cross-platform-local-parity.md) | 采用 Windows / macOS / Linux、本地优先全量对齐目标的架构决策 |
 
 > 文档中的“当前实现”“已完成”只描述对应代码快照；“最终目标”“规划”不代表当前版本已经交付。早期 `01`～`04` 号文档和 `assets/` 当前不在工作区，不再作为有效索引列出。
