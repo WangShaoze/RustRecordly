@@ -136,12 +136,13 @@ function mediaTimelineFromProject(data, dir, duration) {
       muted: true, volume: 1,
     })
   }
-  ;(Array.isArray(media.audio) ? media.audio : []).forEach((item, i) => {
+  ;(Array.isArray(media.audio) ? media.audio : []).forEach((item) => {
     if (!item?.path) return
     const path = resolveProjectPath(dir, item.path)
+    const isSystemAudio = item.kind === 'system'
     items.push({
-      id: newId('audio'), kind: 'audio', trackId: i === 0 ? 'audio-1' : 'audio-2',
-      assetId: path, path, name: item.name || (i === 0 ? '麦克风' : '系统声音'),
+      id: newId('audio'), kind: 'audio', trackId: isSystemAudio ? 'audio-2' : 'audio-1',
+      assetId: path, path, name: item.name || (isSystemAudio ? '系统声音' : '麦克风'),
       videoUrl: assetUrl(path), duration,
       trimStart: 0, trimEnd: duration, speed: 1, timelineStart: 0,
       muted: false, volume: 1,
@@ -213,7 +214,7 @@ export function createProject(req) {
 }
 
 /** 组装工程文件内容（素材路径相对项目目录，便于整个文件夹搬移） */
-export function buildProjectContent() {
+export function buildProjectContent(scene = null) {
   const dir = currentProject.value?.dir || ''
   const projectName = currentProject.value?.name || '未命名项目'
   const timeline = clips.value.map((c) => ({
@@ -240,27 +241,30 @@ export function buildProjectContent() {
     timeline,
     mediaTimeline: mediaData,
     overlays: serializeOverlays(),
+    scene: scene || currentProject.value?.scene || null,
     cursor: JSON.parse(JSON.stringify(cursorCfg)),
   }
 }
 
 /** 保存当前项目：录制项目直接写回 project.recordly；空项目保留 localStorage */
-export async function saveCurrentTimeline() {
+export async function saveCurrentTimeline(scene = null) {
   if (!currentProject.value) return false
   const timeline = serializeTimeline()
   const media = serializeMediaTimeline()
   const overlays = serializeOverlays()
+  const sceneData = scene || currentProject.value?.scene || null
   const p = customProjects.value.find((x) => x.id === currentProject.value.id)
   try {
     if (p) {
       p.timeline = timeline
       p.media = media
       p.overlays = overlays
+      p.scene = sceneData
       persistCustomProjects()
     }
     if (currentProject.value.dir) {
       const path = `${norm(currentProject.value.dir)}/project.recordly`
-      await invoke('save_project_file', { path, content: JSON.stringify(buildProjectContent(), null, 2) })
+      await invoke('save_project_file', { path, content: JSON.stringify(buildProjectContent(sceneData), null, 2) })
     }
   } catch (e) {
     console.warn('保存工程文件失败', e)
@@ -268,6 +272,7 @@ export async function saveCurrentTimeline() {
   }
   timelineDirty.value = false
   currentProject.value.dirty = false
+  currentProject.value.scene = sceneData
   return true
 }
 
@@ -289,19 +294,21 @@ export async function openProject(id) {
       filePath: `${norm(p.dir)}/project.recordly`,
       ratio: '16:9',
       dirty: false,
+      scene: data.scene || null,
     }
     restoreFromProject(data, p.dir)
     return currentProject.value
   }
+  const custom = customProjects.value.find((x) => x.id === id)
   currentProject.value = {
     id: p.id,
     name: p.name,
     mediaRoot: '',
     ratio: p.ratio || '16:9',
     dirty: false,
+    scene: custom?.scene || null,
   }
   resetClips()
-  const custom = customProjects.value.find((x) => x.id === id)
   if (custom?.timeline?.length) {
     restoreTimeline(custom.timeline, custom.media)
     restoreOverlays(custom.overlays)

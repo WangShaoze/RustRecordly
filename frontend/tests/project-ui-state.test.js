@@ -3,6 +3,8 @@ import test from 'node:test'
 import { readFile } from 'node:fs/promises'
 import * as Vue from 'vue'
 import { usePagedList } from '../src/composables/usePagedList.js'
+import { useSceneAppearance } from '../src/composables/editor/sceneAppearance.js'
+import { sceneImages, sceneVideos, sceneColors } from '../src/composables/editor/scenePresets.js'
 import {
   createLocalStorage, exportToExpression, executeInContext, stripSetupImports,
 } from './helpers/vmModules.js'
@@ -17,7 +19,7 @@ async function loadProjectStore({ invoke = async () => null } = {}) {
   }
   const script = await readFile(new URL('src/stores/project.js', root), 'utf8')
   const code = exportToExpression(stripSetupImports(script))
-  const exported = executeInContext(`${code}\nglobalThis.exports = { currentProject, saveCurrentTimeline }`, {
+  const exported = executeInContext(`${code}\nglobalThis.exports = { currentProject, projects, openProject, saveCurrentTimeline, buildProjectContent, mediaTimelineFromProject }`, {
     ref: Vue.ref, computed: Vue.computed, invoke,
     assetUrl: (path) => path, deleteAsset: async () => ({}),
     ...editor,
@@ -26,6 +28,30 @@ async function loadProjectStore({ invoke = async () => null } = {}) {
     console: { warn() {}, error() {}, log() {} },
   })
   return { ...exported, timelineDirty: editor.timelineDirty }
+}
+
+async function loadSceneSources() {
+  const script = await readFile(new URL('src/composables/editor/sceneSources.js', root), 'utf8')
+  const code = exportToExpression(stripSetupImports(script))
+  const exported = executeInContext(`${code}\nglobalThis.exports = { useSceneSources }`, {
+    ref: Vue.ref, computed: Vue.computed, invoke: async () => null,
+    sceneImages, sceneVideos, sceneColors,
+  })
+  return exported.useSceneSources()
+}
+
+async function loadEditorScene() {
+  const sources = await loadSceneSources()
+  const script = await readFile(new URL('src/composables/editor/useEditorScene.js', root), 'utf8')
+  const code = exportToExpression(stripSetupImports(script))
+  const exported = executeInContext(`${code}\nglobalThis.exports = { useEditorScene }`, {
+    ref: Vue.ref, sceneTabs: [], sideMarginItems: [], cropSides: [],
+    useSceneSources: () => sources,
+    useSceneAppearance,
+    useSceneStyles: () => ({}),
+    useSceneColorPicker: () => ({ colorPickerOpen: Vue.ref(false) }),
+  })
+  return exported.useEditorScene()
 }
 
 function createOpenViewGlobals(messages) {
@@ -85,6 +111,74 @@ async function loadHomeView() {
   })
   return { ...exported, projectStore, messages }
 }
+
+test('场景默认使用蓝红渐变和指定高级参数', async () => {
+  const scene = await loadEditorScene()
+  assert.equal(scene.selectedScene.value, 'i5')
+  assert.equal(scene.scenePadding.value, 4)
+  assert.equal(scene.sceneBlur.value, 2)
+  assert.equal(scene.sceneShadow.value, 11)
+  assert.equal(scene.sceneRadius.value, 8)
+})
+
+test('场景配置序列化后可以完整恢复', async () => {
+  const scene = await loadEditorScene()
+  scene.selectedScene.value = 'i7'
+  scene.scenePadding.value = 12
+  scene.sceneBlur.value = 6
+  scene.sceneShadow.value = 20
+  scene.sceneRadius.value = 16
+  const snapshot = scene.serialize()
+
+  const restored = await loadEditorScene()
+  restored.restore(snapshot)
+  assert.equal(restored.selectedScene.value, 'i7')
+  assert.equal(restored.scenePadding.value, 12)
+  assert.equal(restored.sceneBlur.value, 6)
+  assert.equal(restored.sceneShadow.value, 20)
+  assert.equal(restored.sceneRadius.value, 16)
+})
+
+test('保存录制工程时写入场景配置', async () => {
+  let savedContent = ''
+  const store = await loadProjectStore({
+    invoke: async (command, args) => {
+      if (command === 'save_project_file') savedContent = args.content
+    },
+  })
+  store.currentProject.value = { id: 'proj:scene', name: '场景工程', dir: 'C:/video/scene', dirty: true }
+  const scene = { selectedScene: 'i5', scenePadding: 4, sceneBlur: 2, sceneShadow: 11, sceneRadius: 8 }
+
+  assert.equal(await store.saveCurrentTimeline(scene), true)
+  assert.deepEqual(JSON.parse(savedContent).scene, scene)
+})
+
+test('重新打开录制工程时提供已保存的场景配置', async () => {
+  const scene = { selectedScene: 'i7', scenePadding: 9, sceneBlur: 3, sceneShadow: 15, sceneRadius: 6 }
+  const store = await loadProjectStore({
+    invoke: async (command) => command === 'open_project'
+      ? JSON.stringify({ project: { name: '场景工程' }, media: {}, scene })
+      : null,
+  })
+  store.projects.value = [{ dir: 'C:/video/scene', name: '场景工程', audio: [] }]
+
+  await store.openProject('proj:C:/video/scene')
+  const restoredScene = JSON.parse(JSON.stringify(store.currentProject.value.scene))
+  assert.deepEqual(restoredScene, scene)
+})
+
+test('仅录制系统声音时分配到系统声音轨道', async () => {
+  const store = await loadProjectStore()
+  const timeline = store.mediaTimelineFromProject({
+    media: {
+      audio: [{ kind: 'system', name: '系统声音', path: 'system.m4a' }],
+    },
+  }, 'C:/video/system-only', 88.56)
+
+  assert.equal(timeline.clips.length, 1)
+  assert.equal(timeline.clips[0].trackId, 'audio-2')
+  assert.equal(timeline.tracks.find((track) => track.id === 'audio-2').name, '系统声音')
+})
 
 test('录制工程保存失败时返回 false，且保留全部脏状态', async () => {
   const store = await loadProjectStore({

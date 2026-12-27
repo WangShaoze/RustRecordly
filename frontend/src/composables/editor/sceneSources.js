@@ -43,7 +43,7 @@ export function useSceneSources() {
   const sceneVideoInput = ref(null)
   const sceneUploads = ref([])
   const sceneCustomColors = ref([])
-  const selectedScene = ref('i3')
+  const selectedScene = ref('i5')
   const bgImage = ref('')
   const sceneChoiceItems = computed(() => {
     if (sceneTab.value === 'video') return [...sceneUploads.value.filter((item) => item.kind === 'video'), ...sceneVideos]

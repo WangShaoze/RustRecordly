@@ -2,11 +2,11 @@ import { ref, reactive, computed } from 'vue'
 
 export function useSceneAppearance() {
   const sceneLinkSides = ref(true)
-  const scenePadding = ref(0)
+  const scenePadding = ref(4)
   const sideMargins = reactive({ top: 0, bottom: 0, left: 0, right: 0 })
-  const sceneBlur = ref(0)
-  const sceneShadow = ref(0)
-  const sceneRadius = ref(0)
+  const sceneBlur = ref(2)
+  const sceneShadow = ref(11)
+  const sceneRadius = ref(8)
   const removeTitleBg = ref(false)
   const cropOpen = ref(true)
   const crop = reactive({ top: 0, bottom: 0, left: 0, right: 0 })

@@ -107,7 +107,7 @@ export function useEditorPublishing(scene) {
       shadow: scene.sceneShadow.value > 0,
       cornerRadius: Math.round(scene.sceneRadius.value * 2),
     })
-    if (result.ok) saveCurrentTimeline()
+    if (result.ok) saveCurrentTimeline(scene.serialize())
     if (!result.ok && !result.cancelled) settings.pubError.value = result.error || '导出失败'
   }
 

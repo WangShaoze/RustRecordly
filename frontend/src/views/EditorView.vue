@@ -59,6 +59,12 @@ const {
   seekToTime, togglePlay,
 } = playback
 const scene = useEditorScene()
+scene.restore(currentProject.value?.scene)
+
+function saveProject() {
+  return saveCurrentTimeline(scene.serialize())
+}
+
 const inspector = useEditorInspector({
   leftTab, timelineClips, currentTime, totalDuration, seekToTime,
 })
@@ -69,7 +75,7 @@ const {
 const timeline = useEditorTimeline({ timelineTotal, timelineClips, fmtZoom, selectClip, selectMediaClip })
 const autoZoom = useEditorAutoZoom(seekToTime, currentTime)
 const { totalClicksCount, regenerateAutoZooms, jumpToNextClick } = autoZoom
-const commands = useEditorCommands({ activeTimelineClip, currentTime, seekToTime, togglePlay })
+const commands = useEditorCommands({ activeTimelineClip, currentTime, seekToTime, togglePlay, saveProject })
 const {
   doSplit, doUndo, doRedo, doDelete, doDuplicate, doMute,
 } = commands
@@ -77,6 +83,19 @@ const publishing = useEditorPublishing(scene)
 const {
   showPublish, fmt, resolution, fps, pubError, togglePublish, closePublish,
 } = publishing
+
+async function goHome() {
+  if (!currentProject.value) {
+    emit('navigate', 'home')
+    return
+  }
+  if (await saveProject()) {
+    emit('navigate', 'home')
+    return
+  }
+  pubError.value = '自动保存失败，请检查项目目录是否可写'
+  showPublish.value = true
+}
 
 const previewController = {
   ...playback,
@@ -102,7 +121,7 @@ const inspectorController = {
 
 async function exportProjectFile() {
   // 工程内素材一律写相对路径（相对项目目录），整个项目文件夹可搬移
-  const data = buildProjectContent()
+  const data = buildProjectContent(scene.serialize())
   data.publish = { fmt: fmt.value, resolution: resolution.value, fps: fps.value }
   const defaultName = projectName.value.replace(/[\\/:*?"<>|]/g, '_') || 'Untitled'
   const path = await invoke('pick_project_save', { defaultName }).catch(() => null)
@@ -126,6 +145,7 @@ async function importProjectFile() {
     resetClips()
     const baseDir = path.replace(/[\\/][^\\/]+$/, '')
     applyProjectData(data, baseDir)
+    scene.restore(data.scene)
     if (data.cursor && typeof data.cursor === 'object') Object.assign(cursorCfg, data.cursor)
     if (data.publish) {
       if (data.publish.fmt) fmt.value = data.publish.fmt
@@ -140,6 +160,7 @@ async function importProjectFile() {
       mediaRoot: baseDir,
       filePath: path,
       dirty: false,
+      scene: data.scene || null,
     }
   } catch (e) {
     pubError.value = '导入失败：' + (e?.message || String(e))
@@ -151,7 +172,7 @@ async function importProjectFile() {
   <div class="editor">
     <div class="editor-toolbar">
       <div class="toolbar-left">
-        <button class="icon-btn" title="返回首页" @click="emit('navigate', 'home')">
+        <button class="icon-btn" title="自动保存并返回首页" @click="goHome">
           <AppIcon name="home" :size="17" />
         </button>
         <span class="toolbar-divider"></span>
@@ -164,7 +185,7 @@ async function importProjectFile() {
           <span v-if="isDirty" class="dirty-mark">•</span>
         </button>
         <span class="toolbar-divider"></span>
-        <button class="icon-btn" title="保存项目时间轴 (Ctrl+S)" :disabled="!clips.length" @click="saveCurrentTimeline"><AppIcon name="save" :size="16" /></button>
+        <button class="icon-btn" title="保存项目时间轴 (Ctrl+S)" :disabled="!clips.length" @click="saveProject"><AppIcon name="save" :size="16" /></button>
         <button class="icon-btn" title="打开 .recordly 项目文件" @click="importProjectFile"><AppIcon name="folder" :size="16" /></button>
         <button class="icon-btn" title="导出 .recordly 项目文件" :disabled="!clips.length" @click="exportProjectFile"><AppIcon name="export" :size="16" /></button>
       </div>

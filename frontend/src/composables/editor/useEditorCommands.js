@@ -1,5 +1,4 @@
 import { onMounted, onUnmounted } from 'vue'
-import { saveCurrentTimeline } from '../../stores/project.js'
 import {
   selectedClipId, selectedMediaClipId, removeClip, removeMediaClip,
   undo, redo, toggleMute, toggleMediaMute, splitClipAt, splitMediaClipAt,
@@ -7,7 +6,7 @@ import {
 } from '../../stores/editor.js'
 import { selectedOverlayId, removeOverlay } from '../../stores/overlays.js'
 
-export function useEditorCommands({ activeTimelineClip, currentTime, seekToTime, togglePlay }) {
+export function useEditorCommands({ activeTimelineClip, currentTime, seekToTime, togglePlay, saveProject }) {
   function doSplit() {
     if (selectedMediaClipId.value) splitMediaClipAt(selectedMediaClipId.value, currentTime.value)
     else {
@@ -38,7 +37,7 @@ export function useEditorCommands({ activeTimelineClip, currentTime, seekToTime,
     const k = e.key.toLowerCase()
     if (mod && k === 'z') { e.preventDefault(); e.shiftKey ? doRedo() : doUndo(); return }
     if (mod && k === 'y') { e.preventDefault(); doRedo(); return }
-    if (mod && k === 's') { e.preventDefault(); saveCurrentTimeline(); return }
+    if (mod && k === 's') { e.preventDefault(); saveProject(); return }
     if (e.code === 'Space') { e.preventDefault(); togglePlay(); return }
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); doDelete(); return }
     if (k === 's') { e.preventDefault(); doSplit(); return }
