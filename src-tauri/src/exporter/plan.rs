@@ -90,6 +90,8 @@ impl<'a> InputPlan<'a> {
 
 pub(super) struct ExportPlan<'a> {
     pub(super) output: PathBuf,
+    /// 先写临时文件，成功后再原子替换，避免中断留下无法播放的半成品
+    pub(super) output_temp: PathBuf,
     pub(super) canvas: Canvas,
     pub(super) inputs: InputPlan<'a>,
     pub(super) has_audio: Vec<bool>,
@@ -119,13 +121,27 @@ pub(super) fn prepare_export<'a>(
         .collect();
     let inputs = InputPlan::new(clips, settings, canvas.is_gif);
     let zooms = crate::cursor::normalize_zooms(&settings.zooms);
+    let output_temp = temp_output_path(&output);
     Ok(ExportPlan {
         output,
+        output_temp,
         canvas,
         inputs,
         has_audio,
         zooms,
     })
+}
+
+fn temp_output_path(output: &Path) -> PathBuf {
+    let stem = output
+        .file_stem()
+        .and_then(|name| name.to_str())
+        .unwrap_or("export");
+    let ext = output
+        .extension()
+        .and_then(|ext| ext.to_str())
+        .unwrap_or("mp4");
+    output.with_file_name(format!("{stem}.exporting.{ext}"))
 }
 
 fn resolve_output_path(settings: &ExportSettings) -> PathBuf {

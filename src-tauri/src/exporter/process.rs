@@ -34,7 +34,7 @@ pub(super) fn configure_output(command: &mut Command, plan: &ExportPlan<'_>, gra
         .arg("-progress")
         .arg("pipe:1")
         .arg("-shortest")
-        .arg(&plan.output)
+        .arg(&plan.output_temp)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     no_window(command);
@@ -68,6 +68,8 @@ pub(super) fn execute_export(
     progress_cb: &dyn Fn(f32),
     control: &ExportControl,
 ) -> Result<String, String> {
+    // 清掉上一次中断可能残留的临时文件
+    let _ = std::fs::remove_file(&plan.output_temp);
     // 取消可能发生在“检查取消标记”与真正启动进程之间，这里再兜一次
     if control.cancel.load(Ordering::SeqCst) {
         return Err("导出已取消".to_owned());
@@ -98,14 +100,18 @@ pub(super) fn execute_export(
     let log = log_thread.join().unwrap_or_default();
     if control.cancel.load(Ordering::SeqCst) {
         // 取消后不留下无法播放的半成品文件
-        let _ = std::fs::remove_file(&plan.output);
+        let _ = std::fs::remove_file(&plan.output_temp);
         return Err("导出已取消".to_owned());
     }
-    if status.success() {
-        Ok(plan.output.to_string_lossy().into_owned())
-    } else {
-        Err(format!("FFmpeg 导出失败：\n{}", log_tail(&log)))
+    if !status.success() {
+        let _ = std::fs::remove_file(&plan.output_temp);
+        return Err(format!("FFmpeg 导出失败：\n{}", log_tail(&log)));
     }
+    // 只有完整编码成功才替换目标文件，异常退出不会留下损坏的成片
+    let _ = std::fs::remove_file(&plan.output);
+    std::fs::rename(&plan.output_temp, &plan.output)
+        .map_err(|error| format!("导出完成但无法替换目标文件：{error}"))?;
+    Ok(plan.output.to_string_lossy().into_owned())
 }
 
 fn read_progress(

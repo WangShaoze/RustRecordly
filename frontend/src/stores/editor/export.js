@@ -21,6 +21,8 @@ export const exportedPath = ref('')
 let progressBound = false
 /** 用户点了取消：后端返回错误时按“已取消”处理，不弹失败提示 */
 let cancelRequested = false
+/** 选择保存路径期间也算忙碌，防止连点触发两个导出写同一文件 */
+let exportBusy = false
 
 async function bindProgress() {
   if (progressBound || !isTauri) return
@@ -183,14 +185,20 @@ export async function cancelExport() {
 
 /** 真实导出：选择落盘位置后，交给后端 ffmpeg 合成。 */
 export async function startExport(cfg) {
+  if (exportBusy) return { ok: false, error: '导出进行中' }
   const validationError = validateExportReady()
   if (validationError) return validationError
-  await bindProgress()
-  const output = await chooseExportOutput(cfg)
-  if (!output) return { ok: false, cancelled: true }
-  const dimensions = resolveExportDimensions(cfg)
-  beginExport()
-  const payload = await prepareExportPayload(cfg, dimensions, output)
-  const result = await invokeExport(payload)
-  return completeExport(result, output.outputPath)
+  exportBusy = true
+  try {
+    await bindProgress()
+    const output = await chooseExportOutput(cfg)
+    if (!output) return { ok: false, cancelled: true }
+    const dimensions = resolveExportDimensions(cfg)
+    beginExport()
+    const payload = await prepareExportPayload(cfg, dimensions, output)
+    const result = await invokeExport(payload)
+    return completeExport(result, output.outputPath)
+  } finally {
+    exportBusy = false
+  }
 }

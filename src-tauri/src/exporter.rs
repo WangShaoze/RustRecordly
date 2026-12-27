@@ -124,6 +124,8 @@ impl Clip {
 pub(crate) struct ExportControl {
     pub(crate) cancel: Arc<AtomicBool>,
     pub(crate) pid: Arc<AtomicU32>,
+    /// 同一时间只允许一个导出任务，避免两个 FFmpeg 写同一目标文件
+    pub(crate) running: Arc<AtomicBool>,
 }
 
 impl ExportControl {
@@ -187,6 +189,9 @@ pub(crate) async fn export_video(
     settings: ExportSettings,
     state: State<'_, AppState>,
 ) -> Result<serde_json::Value, String> {
+    if state.export.running.swap(true, Ordering::SeqCst) {
+        return Err("已有导出任务进行中".to_owned());
+    }
     let ffmpeg = state.ffmpeg.clone();
     let handle = app.clone();
     // 新一轮导出开始前清掉上一轮可能残留的取消标记
@@ -196,8 +201,9 @@ pub(crate) async fn export_video(
     let result = tauri::async_runtime::spawn_blocking(move || {
         run_export(&ffmpeg, &clips, &settings, &handle, &control)
     })
-    .await
-    .map_err(|e| format!("导出线程失败：{e}"))?;
+    .await;
+    state.export.running.store(false, Ordering::SeqCst);
+    let result = result.map_err(|e| format!("导出线程失败：{e}"))?;
     match result {
         Ok(path) => Ok(serde_json::json!({ "ok": true, "path": path })),
         Err(e) => Ok(serde_json::json!({ "ok": false, "error": e })),

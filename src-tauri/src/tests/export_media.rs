@@ -103,6 +103,10 @@ fn cancel_export_stops_process_and_removes_output() {
         "取消导出应返回可识别错误：{result:?}"
     );
     assert!(!output.exists(), "取消后不应留下半成品文件");
+    assert!(
+        !output.with_file_name("cancelled.exporting.mp4").exists(),
+        "取消后不应留下临时编码文件"
+    );
     let _ = std::fs::remove_dir_all(&dir);
 }
 
