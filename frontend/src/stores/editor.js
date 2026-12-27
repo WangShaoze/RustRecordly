@@ -39,7 +39,7 @@ export {
 } from './editor/clips.js'
 
 export {
-  exportState, exportProgress, exportedPath, startExport,
+  exportState, exportProgress, exportedPath, startExport, cancelExport,
 } from './editor/export.js'
 
 // 组合根显式提供媒体能力，避免时间轴模块反向依赖媒体模块。

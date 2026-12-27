@@ -7,6 +7,8 @@ mod process;
 use crate::state::AppState;
 use serde::Serialize;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::Arc;
 use tauri::{AppHandle, Emitter, State};
 
 // ---------- 导出配置 ----------
@@ -117,6 +119,23 @@ impl Clip {
     }
 }
 
+/// 导出取消控制：命令线程写取消标记并强杀 PID，导出线程负责清理半成品
+#[derive(Clone, Default)]
+pub(crate) struct ExportControl {
+    pub(crate) cancel: Arc<AtomicBool>,
+    pub(crate) pid: Arc<AtomicU32>,
+}
+
+impl ExportControl {
+    pub(crate) fn request_cancel(&self) {
+        self.cancel.store(true, Ordering::SeqCst);
+        let pid = self.pid.load(Ordering::SeqCst);
+        if pid > 0 {
+            crate::process::kill_process(pid);
+        }
+    }
+}
+
 pub(crate) fn default_encoder() -> String {
     "balanced".to_owned()
 }
@@ -170,8 +189,12 @@ pub(crate) async fn export_video(
 ) -> Result<serde_json::Value, String> {
     let ffmpeg = state.ffmpeg.clone();
     let handle = app.clone();
+    // 新一轮导出开始前清掉上一轮可能残留的取消标记
+    state.export.cancel.store(false, Ordering::SeqCst);
+    state.export.pid.store(0, Ordering::SeqCst);
+    let control = state.export.clone();
     let result = tauri::async_runtime::spawn_blocking(move || {
-        run_export(&ffmpeg, &clips, &settings, &handle)
+        run_export(&ffmpeg, &clips, &settings, &handle, &control)
     })
     .await
     .map_err(|e| format!("导出线程失败：{e}"))?;
@@ -186,10 +209,17 @@ fn run_export(
     clips: &[Clip],
     settings: &ExportSettings,
     app: &AppHandle,
+    control: &ExportControl,
 ) -> Result<String, String> {
-    run_export_inner(ffmpeg, clips, settings, &|progress| {
-        let _ = app.emit("export-progress", progress);
-    })
+    run_export_inner(
+        ffmpeg,
+        clips,
+        settings,
+        &|progress| {
+            let _ = app.emit("export-progress", progress);
+        },
+        control,
+    )
 }
 
 pub(crate) fn run_export_inner(
@@ -197,6 +227,14 @@ pub(crate) fn run_export_inner(
     clips: &[Clip],
     settings: &ExportSettings,
     progress_cb: &dyn Fn(f32),
+    control: &ExportControl,
 ) -> Result<String, String> {
-    pipeline::run(ffmpeg, clips, settings, progress_cb)
+    pipeline::run(ffmpeg, clips, settings, progress_cb, control)
+}
+
+/// 取消正在进行的导出：写取消标记并结束 FFmpeg 子进程
+#[tauri::command]
+pub(crate) fn cancel_export(state: State<'_, AppState>) -> bool {
+    state.export.request_cancel();
+    true
 }

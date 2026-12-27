@@ -142,6 +142,7 @@ fn initial_state() -> AppState {
         ffmpeg: find_ffmpeg(),
         pending: Mutex::new(None),
         stopping: AtomicBool::new(false),
+        export: Default::default(),
     }
 }
 
@@ -295,6 +296,7 @@ pub(crate) fn run() {
             crate::control::discard_recording,
             crate::control::get_recording_state,
             crate::exporter::export_video,
+            crate::exporter::cancel_export,
             crate::library::delete_recording,
             crate::library::get_cursor_meta,
             crate::library::rename_recording,

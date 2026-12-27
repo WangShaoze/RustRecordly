@@ -2,7 +2,8 @@ import { ref, computed } from 'vue'
 import { invoke } from '../../api'
 import { currentProject, saveCurrentTimeline } from '../../stores/project.js'
 import {
-  clips, startExport as backendStartExport, exportState, exportProgress, exportedPath,
+  clips, startExport as backendStartExport, cancelExport as backendCancelExport,
+  exportState, exportProgress, exportedPath,
 } from '../../stores/editor.js'
 
 function usePublishSettings() {
@@ -81,7 +82,12 @@ export function useEditorPublishing(scene) {
     if (!result.ok && !result.cancelled) settings.pubError.value = result.error || '导出失败'
   }
 
+  async function cancelExport() {
+    await backendCancelExport()
+  }
+
   return {
-    ...settings, exportState, exportProgress, exportedPath, startExport, revealExport,
+    ...settings, exportState, exportProgress, exportedPath,
+    startExport, cancelExport, revealExport,
   }
 }

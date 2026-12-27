@@ -12,6 +12,27 @@ pub(crate) fn no_window(cmd: &mut Command) {
     cmd.creation_flags(CREATE_NO_WINDOW);
 }
 
+/// 强制结束指定 PID（跨平台）：用于取消导出等需要外部终止子进程的场景
+pub(crate) fn kill_process(pid: u32) {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("taskkill");
+        cmd.args(["/F", "/PID", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null());
+        no_window(&mut cmd);
+        let _ = cmd.spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+}
+
 /// 启动诊断日志：写文件而不是 eprintln（GUI 子系统下 stderr 可能不可见）
 pub(crate) fn boot_log(msg: &str) {
     let path = std::env::temp_dir().join("recordly-boot.log");

@@ -1,10 +1,12 @@
 use super::cursor::CursorTrack;
 use super::filters::FilterGraph;
 use super::plan::ExportPlan;
+use super::ExportControl;
 use crate::process::no_window;
 use std::io::{BufRead, BufReader, Read};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::Ordering;
 
 pub(super) fn base_command(ffmpeg: &Path) -> Command {
     let mut command = Command::new(ffmpeg);
@@ -64,10 +66,19 @@ pub(super) fn execute_export(
     plan: &ExportPlan<'_>,
     cursor_track: &CursorTrack,
     progress_cb: &dyn Fn(f32),
+    control: &ExportControl,
 ) -> Result<String, String> {
+    // 取消可能发生在“检查取消标记”与真正启动进程之间，这里再兜一次
+    if control.cancel.load(Ordering::SeqCst) {
+        return Err("导出已取消".to_owned());
+    }
     let mut child = command
         .spawn()
         .map_err(|e| format!("无法启动 FFmpeg 导出：{e}"))?;
+    control.pid.store(child.id(), Ordering::SeqCst);
+    if control.cancel.load(Ordering::SeqCst) {
+        crate::process::kill_process(child.id());
+    }
     let stdout = child.stdout.take().ok_or("无法读取导出进度")?;
     let stderr = child.stderr.take().ok_or("无法读取导出日志")?;
     let log_thread = std::thread::spawn(move || {
@@ -83,7 +94,13 @@ pub(super) fn execute_export(
         progress_cb,
     );
     let status = child.wait().map_err(|e| format!("等待导出进程失败：{e}"))?;
+    control.pid.store(0, Ordering::SeqCst);
     let log = log_thread.join().unwrap_or_default();
+    if control.cancel.load(Ordering::SeqCst) {
+        // 取消后不留下无法播放的半成品文件
+        let _ = std::fs::remove_file(&plan.output);
+        return Err("导出已取消".to_owned());
+    }
     if status.success() {
         Ok(plan.output.to_string_lossy().into_owned())
     } else {

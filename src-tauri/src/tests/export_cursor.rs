@@ -1,6 +1,6 @@
 use super::support::{decode_rgb_frame, export_settings, generate_lavfi, screen_clip, test_dir};
 use crate::cursor::{self, CursorRenderConfig, ZoomItem};
-use crate::exporter::run_export_inner;
+use crate::exporter::{run_export_inner, ExportControl};
 use crate::find_ffmpeg;
 use std::path::{Path, PathBuf};
 
@@ -107,7 +107,13 @@ fn export_cursor_case(ffmpeg: &Path, fixture: &CursorFixture) -> Result<String, 
     }];
     settings.cursor = Some(cursor_config());
     let clips = vec![screen_clip("c1", "src", &fixture.source, 2.5)];
-    run_export_inner(ffmpeg, &clips, &settings, &|_| {})
+    run_export_inner(
+        ffmpeg,
+        &clips,
+        &settings,
+        &|_| {},
+        &ExportControl::default(),
+    )
 }
 
 fn count_red_pixels(frame: &[u8]) -> usize {

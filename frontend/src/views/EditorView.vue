@@ -277,7 +277,8 @@ async function importProjectFile() {
 
 <style scoped>
 .editor { width: 100%; height: 100%; display: flex; flex-direction: column; background: var(--surface-app); }
-.editor-toolbar { height: 44px; flex: 0 0 44px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 16px; background: var(--color-bg); border-bottom: 1px solid var(--border-color); overflow: hidden; }
+/* 发布面板绝对定位在工具栏下方，工具栏不能裁剪，否则面板只剩顶部一小条 */
+.editor-toolbar { height: 44px; flex: 0 0 44px; display: flex; align-items: center; justify-content: space-between; gap: 8px; padding: 0 16px; background: var(--color-bg); border-bottom: 1px solid var(--border-color); overflow: visible; }
 .toolbar-left, .toolbar-right { display: flex; align-items: center; gap: 6px; height: 100%; min-width: 0; }
 .toolbar-right { flex: 0 0 auto; }
 .editor-window-controls { height: 100%; margin-left: 6px; flex: 0 0 auto; }

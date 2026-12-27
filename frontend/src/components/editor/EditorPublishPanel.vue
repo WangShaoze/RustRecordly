@@ -6,7 +6,7 @@ const props = defineProps({ controller: { type: Object, required: true } })
 const {
   showPublish, fmt, advanced, resolution, fps, advRes, customW, customH, encoder,
   pubError, visibleResolutions, publishSummary, exportState,
-  exportProgress, exportedPath, toggleAdvanced, startExport, revealExport,
+  exportProgress, exportedPath, toggleAdvanced, startExport, cancelExport, revealExport,
 } = props.controller
 </script>
 
@@ -84,6 +84,7 @@ const {
             <span>导出视频</span>
           </template>
         </button>
+        <button v-if="exportState === 'running'" class="pub-cancel" @click="cancelExport">取消导出</button>
         <div class="pub-summary font-data">{{ publishSummary }}</div>
         <div v-if="exportedPath && exportState === 'done'" class="pub-done">
           <span class="pd-icon"><AppIcon name="check" :size="13" /></span>
@@ -135,6 +136,8 @@ const {
 .pub-progress-track { flex: 1; height: 6px; margin: 0 12px; border-radius: 999px; background: rgba(255,255,255,.28); overflow: hidden; }
 .pub-progress { height: 100%; border-radius: 999px; background: #fff; transition: width 120ms linear; }
 .pub-progress-text { font-size: 11px; margin-right: 12px; color: #fff; flex: 0 0 auto; }
+.pub-cancel { margin-top: 8px; width: 100%; height: 30px; border-radius: var(--radius-sm); font-size: 11px; color: var(--color-danger); background: color-mix(in srgb, var(--color-danger) 8%, transparent); border: 1px solid color-mix(in srgb, var(--color-danger) 28%, transparent); transition: all var(--transition); }
+.pub-cancel:hover { background: var(--color-danger); color: #fff; border-color: var(--color-danger); }
 .pub-summary { margin-top: 9px; text-align: center; font-size: 9px; color: var(--text-muted); }
 .pub-done { display: flex; align-items: center; gap: 7px; margin-top: 9px; padding: 8px 9px; border-radius: var(--radius-sm); background: color-mix(in srgb, var(--color-success) 10%, transparent); border: 1px solid color-mix(in srgb, var(--color-success) 26%, transparent); }
 .pd-icon { color: var(--color-success); display: grid; place-items: center; flex: 0 0 auto; }

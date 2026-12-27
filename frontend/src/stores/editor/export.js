@@ -19,6 +19,8 @@ export const exportProgress = ref(0)
 export const exportedPath = ref('')
 
 let progressBound = false
+/** 用户点了取消：后端返回错误时按“已取消”处理，不弹失败提示 */
+let cancelRequested = false
 
 async function bindProgress() {
   if (progressBound || !isTauri) return
@@ -79,6 +81,7 @@ function resolveExportDimensions(cfg) {
 }
 
 function beginExport() {
+  cancelRequested = false
   exportState.value = 'running'
   exportProgress.value = 0
   exportedPath.value = ''
@@ -153,6 +156,12 @@ async function invokeExport(payload) {
 }
 
 function completeExport(result, outputPath) {
+  if (cancelRequested || (result && result.error === '导出已取消')) {
+    cancelRequested = false
+    exportState.value = 'idle'
+    exportProgress.value = 0
+    return { ok: false, cancelled: true }
+  }
   exportState.value = result && result.ok ? 'done' : 'idle'
   if (result && result.ok) {
     exportProgress.value = 100
@@ -161,6 +170,13 @@ function completeExport(result, outputPath) {
     return { ok: true, path: exportedPath.value }
   }
   return { ok: false, error: (result && result.error) || '未知错误' }
+}
+
+/** 取消导出：通知后端结束 FFmpeg 进程并清理半成品 */
+export async function cancelExport() {
+  if (exportState.value !== 'running') return
+  cancelRequested = true
+  await invoke('cancel_export').catch(() => {})
 }
 
 /** 真实导出：选择落盘位置后，交给后端 ffmpeg 合成。 */

@@ -1,3 +1,4 @@
+use crate::exporter::ExportControl;
 use crate::recording::RecordingSession;
 use serde::Serialize;
 use std::path::PathBuf;
@@ -14,6 +15,8 @@ pub(crate) struct AppState {
     /// recording=true，防止主窗口轮询误判为已结束而提前弹出「录制中心」，
     /// 把主窗口恢复的画面录进视频尾巴。
     pub(crate) stopping: AtomicBool,
+    /// 当前 FFmpeg 导出进程的取消标记与 PID
+    pub(crate) export: ExportControl,
 }
 
 /// 待启动的录制：倒计时剩余毫秒 + 取消标记

@@ -3,9 +3,10 @@ use super::support::{
     test_dir,
 };
 use crate::cursor::ZoomItem;
-use crate::exporter::{run_export_inner, BlurRegion, ExportSettings, MediaClip};
+use crate::exporter::{run_export_inner, BlurRegion, ExportControl, ExportSettings, MediaClip};
 use crate::find_ffmpeg;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// 隐私遮挡必须真正破坏区域像素，而不是叠加半透明色块
 #[test]
@@ -35,7 +36,14 @@ fn export_blur_region_darkens_pixels() {
         strength: 12.0,
     }];
     let clips = vec![screen_clip("screen", "screen", &screen, 2.0)];
-    run_export_inner(&ffmpeg, &clips, &settings, &|_| {}).expect("遮挡区域导出失败");
+    run_export_inner(
+        &ffmpeg,
+        &clips,
+        &settings,
+        &|_| {},
+        &ExportControl::default(),
+    )
+    .expect("遮挡区域导出失败");
 
     let frame = decode_rgb_frame(&ffmpeg, &output, "1.0");
     let (width, height) = (640usize, 360usize);
@@ -55,6 +63,46 @@ fn export_blur_region_darkens_pixels() {
         "遮挡区域以外不应被影响：{:?}",
         &frame[outside..outside + 3]
     );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 取消导出：FFmpeg 被终止并删除半成品，前端能区分“取消”与“失败”
+#[test]
+fn cancel_export_stops_process_and_removes_output() {
+    let ffmpeg = find_ffmpeg();
+    if !ffmpeg.is_file() {
+        return;
+    }
+    let dir = test_dir("rl-export-cancel");
+    let screen = dir.join("screen.mp4");
+    generate_lavfi(
+        &ffmpeg,
+        &screen,
+        "color=c=blue:s=1280x720:d=20:r=30",
+        Some("yuv420p"),
+    );
+    let output = dir.join("cancelled.mp4");
+    let mut settings = export_settings(&output, 30);
+    settings.width = 1280;
+    settings.height = 720;
+    settings.encoder = "quality".into();
+    let clips = vec![screen_clip("screen", "screen", &screen, 20.0)];
+    let control = ExportControl::default();
+    let worker_control = control.clone();
+    let worker_ffmpeg = ffmpeg.clone();
+    let worker = std::thread::spawn(move || {
+        run_export_inner(&worker_ffmpeg, &clips, &settings, &|_| {}, &worker_control)
+    });
+    std::thread::sleep(Duration::from_millis(700));
+    control.request_cancel();
+    let result = worker.join().expect("导出线程异常退出");
+    assert!(
+        result
+            .as_ref()
+            .is_err_and(|error| error.contains("导出已取消")),
+        "取消导出应返回可识别错误：{result:?}"
+    );
+    assert!(!output.exists(), "取消后不应留下半成品文件");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -137,7 +185,14 @@ fn export_camera_case(
     settings.zooms = zooms;
     settings.media_clips = Some(vec![camera]);
     let clips = vec![screen_clip("screen", "screen", &fixture.screen, 2.0)];
-    run_export_inner(ffmpeg, &clips, &settings, &|_| {}).expect("摄像头导出失败");
+    run_export_inner(
+        ffmpeg,
+        &clips,
+        &settings,
+        &|_| {},
+        &ExportControl::default(),
+    )
+    .expect("摄像头导出失败");
     output.to_path_buf()
 }
 
@@ -213,7 +268,14 @@ fn export_multitrack(ffmpeg: &Path, fixture: &MultiTrackFixture) -> PathBuf {
     let output = fixture.dir.join("out.mp4");
     let settings = multitrack_settings(fixture, &output);
     let clips = vec![screen_clip("screen", "screen", &fixture.screen, 1.0)];
-    run_export_inner(ffmpeg, &clips, &settings, &|_| {}).expect("多轨导出失败");
+    run_export_inner(
+        ffmpeg,
+        &clips,
+        &settings,
+        &|_| {},
+        &ExportControl::default(),
+    )
+    .expect("多轨导出失败");
     output
 }
 
