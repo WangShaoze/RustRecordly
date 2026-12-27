@@ -8,6 +8,7 @@ mod control;
 mod cursor;
 mod diagnostics;
 mod exporter;
+mod file_store;
 mod library;
 mod media;
 mod paths;

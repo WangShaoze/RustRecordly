@@ -38,17 +38,25 @@ fn sample_mouse(origin_x: i32, origin_y: i32, w: u32, h: u32) -> Option<(f64, f6
                 mask |= 1 << bit;
             }
         }
-        return Some((
+        Some((
             (nx * 10000.0).round() / 10000.0,
             (ny * 10000.0).round() / 10000.0,
             mask,
-        ));
+        ))
     }
     #[cfg(not(windows))]
     {
         let _ = (origin_x, origin_y, w, h);
         None
     }
+}
+
+/// 录屏的物理像素区域，鼠标坐标相对该区域归一化。
+pub struct CaptureRegion {
+    pub origin_x: i32,
+    pub origin_y: i32,
+    pub width: u32,
+    pub height: u32,
 }
 
 pub struct SamplerHandle {
@@ -58,12 +66,18 @@ pub struct SamplerHandle {
 }
 
 impl SamplerHandle {
-    pub fn start(clock: SessionClock, origin_x: i32, origin_y: i32, w: u32, h: u32) -> Self {
+    pub fn start(clock: SessionClock, region: CaptureRegion) -> Self {
+        let CaptureRegion {
+            origin_x,
+            origin_y,
+            width,
+            height,
+        } = region;
         let stop = Arc::new(AtomicBool::new(false));
         let meta = Arc::new(Mutex::new(CursorMeta {
             version: 1,
-            width: w,
-            height: h,
+            width,
+            height,
             points: Vec::new(),
             clicks: Vec::new(),
         }));
@@ -83,7 +97,7 @@ impl SamplerHandle {
                 while !stop_c.load(Ordering::SeqCst) {
                     let paused = clock.is_paused();
                     let t = (clock.elapsed_ms() as f64 / 1000.0 * 1000.0).round() / 1000.0;
-                    if let Some((x, y, mask)) = sample_mouse(origin_x, origin_y, w, h) {
+                    if let Some((x, y, mask)) = sample_mouse(origin_x, origin_y, width, height) {
                         let mut m = meta_c.lock().unwrap();
                         if !paused {
                             // 轨迹采样（点击时间戳绝不在这里被修改）

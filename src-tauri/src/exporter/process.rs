@@ -1,0 +1,134 @@
+use super::cursor::CursorTrack;
+use super::filters::FilterGraph;
+use super::plan::ExportPlan;
+use crate::process::no_window;
+use std::io::{BufRead, BufReader, Read};
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+pub(super) fn base_command(ffmpeg: &Path) -> Command {
+    let mut command = Command::new(ffmpeg);
+    command
+        .arg("-y")
+        .arg("-hide_banner")
+        .arg("-nostdin")
+        .arg("-loglevel")
+        .arg("warning");
+    command
+}
+
+pub(super) fn configure_output(command: &mut Command, plan: &ExportPlan<'_>, graph: &FilterGraph) {
+    command
+        .arg("-filter_complex")
+        .arg(graph.filters.join(";"))
+        .arg("-map")
+        .arg(&graph.composed);
+    if plan.canvas.is_gif {
+        command.arg("-loop").arg("0");
+    } else {
+        append_mp4_output(command, &graph.audio_label);
+    }
+    command
+        .arg("-progress")
+        .arg("pipe:1")
+        .arg("-shortest")
+        .arg(&plan.output)
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    no_window(command);
+}
+
+fn append_mp4_output(command: &mut Command, audio_label: &str) {
+    command
+        .arg("-map")
+        .arg(audio_label)
+        .arg("-c:v")
+        .arg("libx264")
+        .arg("-preset")
+        .arg("veryfast")
+        .arg("-crf")
+        .arg("20")
+        .arg("-pix_fmt")
+        .arg("yuv420p")
+        .arg("-c:a")
+        .arg("aac")
+        .arg("-b:a")
+        .arg("128k")
+        .arg("-movflags")
+        .arg("+faststart");
+}
+
+pub(super) fn execute_export(
+    mut command: Command,
+    plan: &ExportPlan<'_>,
+    cursor_track: &CursorTrack,
+    progress_cb: &dyn Fn(f32),
+) -> Result<String, String> {
+    let mut child = command
+        .spawn()
+        .map_err(|e| format!("无法启动 FFmpeg 导出：{e}"))?;
+    let stdout = child.stdout.take().ok_or("无法读取导出进度")?;
+    let stderr = child.stderr.take().ok_or("无法读取导出日志")?;
+    let log_thread = std::thread::spawn(move || {
+        let mut log = String::new();
+        let mut reader = stderr;
+        let _ = reader.read_to_string(&mut log);
+        log
+    });
+    read_progress(
+        stdout,
+        plan.canvas.total,
+        cursor_track.input.is_some(),
+        progress_cb,
+    );
+    let status = child.wait().map_err(|e| format!("等待导出进程失败：{e}"))?;
+    let log = log_thread.join().unwrap_or_default();
+    if status.success() {
+        Ok(plan.output.to_string_lossy().into_owned())
+    } else {
+        Err(format!("FFmpeg 导出失败：\n{}", log_tail(&log)))
+    }
+}
+
+fn read_progress(
+    stdout: std::process::ChildStdout,
+    total: f64,
+    has_cursor: bool,
+    progress_cb: &dyn Fn(f32),
+) {
+    let reader = BufReader::new(stdout);
+    for line in reader.lines().map_while(Result::ok) {
+        let Some(value) = progress_value(&line) else {
+            continue;
+        };
+        let seconds = parse_out_time(value);
+        let raw = (seconds / total).clamp(0.0, 1.0) as f32;
+        progress_cb(if has_cursor { 0.08 + raw * 0.92 } else { raw });
+    }
+}
+
+fn progress_value(line: &str) -> Option<&str> {
+    line.strip_prefix("out_time_us=")
+        .or_else(|| line.strip_prefix("out_time_ms="))
+        .or_else(|| line.strip_prefix("out_time="))
+}
+
+fn parse_out_time(value: &str) -> f64 {
+    if !value.contains(':') {
+        return value.parse::<f64>().unwrap_or(0.0) / 1_000_000.0;
+    }
+    let parts: Vec<&str> = value.split(':').collect();
+    parts[0].parse::<f64>().unwrap_or(0.0) * 3600.0
+        + parts[1].parse::<f64>().unwrap_or(0.0) * 60.0
+        + parts[2].parse::<f64>().unwrap_or(0.0)
+}
+
+fn log_tail(log: &str) -> String {
+    log.chars()
+        .rev()
+        .take(1600)
+        .collect::<Vec<_>>()
+        .into_iter()
+        .rev()
+        .collect()
+}

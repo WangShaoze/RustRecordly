@@ -6,75 +6,104 @@ import {
 } from '../../stores/editor.js'
 import { captions, zooms } from '../../stores/overlays.js'
 
-export function useEditorTimeline({ timelineTotal, timelineClips, fmtZoom, selectClip, selectMediaClip }) {
+function createRuler(timelineTotal) {
   const zoom = ref(100)
   const visibleDuration = computed(() => timelineTotal.value * 100 / zoom.value)
   const rulerStep = computed(() => {
     const raw = visibleDuration.value / 8
     const steps = [1, 2, 5, 10, 15, 30, 60, 120, 300, 600]
-    return steps.find((s) => s >= raw) || 600
+    return steps.find((step) => step >= raw) || 600
   })
   const rulerTicks = computed(() => {
-    const step = rulerStep.value
     const ticks = []
-    for (let sec = 0; sec <= visibleDuration.value + 0.001; sec += step) {
-      const m = Math.floor(sec / 60), s = Math.round(sec % 60)
-      ticks.push({ left: (sec / visibleDuration.value) * 100, label: `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}` })
+    for (let sec = 0; sec <= visibleDuration.value + 0.001; sec += rulerStep.value) {
+      const minutes = Math.floor(sec / 60)
+      const seconds = Math.round(sec % 60)
+      const label = `${String(minutes).padStart(2, '0')}:${String(seconds).padStart(2, '0')}`
+      ticks.push({ left: (sec / visibleDuration.value) * 100, label })
     }
     return ticks
   })
   const tickSize = computed(() => `${(rulerStep.value / visibleDuration.value) * 100}%`)
+  return { zoom, rulerTicks, tickSize }
+}
 
-  const trackVisible = ref(true)
-  const trackLocked = ref(false)
-  const tracks = computed(() => {
+function clampPercent(value, total) {
+  return Math.max(0, Math.min(100, (value / total) * 100))
+}
+
+function mediaRows(kind, total) {
+  const matchingTracks = mediaTracks.value.filter((track) => track.kind === kind)
+  return matchingTracks.map((track) => ({
+    ...track,
+    removable: matchingTracks.length > 1,
+    clips: mediaClips.value.filter((clip) => clip.trackId === track.id).map((clip) => ({
+      id: clip.id,
+      label: clip.name,
+      start: clampPercent(mediaClipStart(clip), total),
+      width: Math.max(1, clampPercent(outputDuration(clip), total)),
+      color: `var(--track-${kind})`,
+      linked: !!clip.screenClipId,
+    })),
+  }))
+}
+
+function createTracks({ timelineTotal, timelineClips, fmtZoom }) {
+  return computed(() => {
     const total = timelineTotal.value
-    const pct = (t) => Math.max(0, Math.min(100, (t / total) * 100))
-    const zoomClips = zooms.value.map((z) => ({
-      id: z.id, label: `缩放 ${fmtZoom(z.amount || 1.25)}`, start: pct(z.start),
-      width: Math.max(1, pct(z.end - z.start)), color: 'var(--track-effect)',
+    const pct = (value) => clampPercent(value, total)
+    const zoomClips = zooms.value.map((item) => ({
+      id: item.id,
+      label: `缩放 ${fmtZoom(item.amount || 1.25)}`,
+      start: pct(item.start),
+      width: Math.max(1, pct(item.end - item.start)),
+      color: 'var(--track-effect)',
     }))
-    const captionClips = captions.value.map((c) => ({
-      id: c.id, label: c.text || '（空字幕）', start: pct(c.start),
-      width: Math.max(1, pct(c.end - c.start)), color: 'var(--track-caption)',
-    }))
-    const mediaRows = (kind) => mediaTracks.value.filter((t) => t.kind === kind).map((track) => ({
-      ...track,
-      removable: mediaTracks.value.filter((t) => t.kind === kind).length > 1,
-      clips: mediaClips.value.filter((c) => c.trackId === track.id).map((c) => ({
-        id: c.id, label: c.name, start: pct(mediaClipStart(c)),
-        width: Math.max(1, pct(outputDuration(c))),
-        color: `var(--track-${kind})`, linked: !!c.screenClipId,
-      })),
+    const captionClips = captions.value.map((item) => ({
+      id: item.id,
+      label: item.text || '（空字幕）',
+      start: pct(item.start),
+      width: Math.max(1, pct(item.end - item.start)),
+      color: 'var(--track-caption)',
     }))
     return [
       { id: 'zoom', kind: 'zoom', name: '缩放', clips: zoomClips },
       { id: 'screen', kind: 'video', name: '录屏', clips: timelineClips.value },
-      ...mediaRows('camera'),
-      ...mediaRows('audio'),
+      ...mediaRows('camera', total),
+      ...mediaRows('audio', total),
       { id: 'caption', kind: 'caption', name: '字幕', clips: captionClips },
     ]
   })
+}
+
+export function useEditorTimeline(options) {
+  const { timelineTotal, selectClip, selectMediaClip } = options
+  const { zoom, rulerTicks, tickSize } = createRuler(timelineTotal)
+  const tracks = createTracks(options)
+  const trackVisible = ref(true)
+  const trackLocked = ref(false)
 
   function toggleTrackMute() {
-    const allMuted = clips.value.length > 0 && clips.value.every((c) => c.muted)
-    for (const c of clips.value) if (c.muted !== allMuted) toggleMute(c.id)
+    const allMuted = clips.value.length > 0 && clips.value.every((clip) => clip.muted)
+    for (const clip of clips.value) if (clip.muted !== allMuted) toggleMute(clip.id)
   }
-  function onTrimDragStart(e, item, edge) {
-    e.stopPropagation()
-    e.preventDefault()
-    if (clips.value.some((c) => c.id === item.id)) selectClip(item.id)
+
+  function onTrimDragStart(event, item, edge) {
+    event.stopPropagation()
+    event.preventDefault()
+    if (clips.value.some((clip) => clip.id === item.id)) selectClip(item.id)
     else selectMediaClip(item.id)
     const before = beginTrim()
-    const startX = e.clientX
-    const area = e.currentTarget.closest('.tracks-area')
+    const startX = event.clientX
+    const area = event.currentTarget.closest('.tracks-area')
     const pxPerSec = (area?.clientWidth || 800) / Math.max(0.1, timelineTotal.value)
-    const onMove = (ev) => {
-      const deltaSec = (ev.clientX - startX) / pxPerSec
-      const clip = clips.value.find((c) => c.id === item.id) || mediaClips.value.find((c) => c.id === item.id)
+    const onMove = (moveEvent) => {
+      const deltaSec = (moveEvent.clientX - startX) / pxPerSec
+      const clip = clips.value.find((c) => c.id === item.id)
+        || mediaClips.value.find((c) => c.id === item.id)
       if (!clip) return
-      if (edge === 'start') applyTrim(item.id, 'start', clip.trimStart + deltaSec * clip.speed)
-      else applyTrim(item.id, 'end', clip.trimEnd + deltaSec * clip.speed)
+      const current = edge === 'start' ? clip.trimStart : clip.trimEnd
+      applyTrim(item.id, edge, current + deltaSec * clip.speed)
     }
     const onUp = () => {
       window.removeEventListener('pointermove', onMove)

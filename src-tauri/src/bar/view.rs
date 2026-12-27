@@ -1,4 +1,4 @@
-// ---------------- 状态视图、主题与逻辑坐标布局 ----------------
+// ---------------- 状态视图、运行时配置与下拉菜单 ----------------
 //
 // 视觉基准对齐 GitHub 原版 Recordly 的悬浮 HUD（Electron 版被放弃，
 // 但布局/层级/配色沿用原版设计语言）：
@@ -10,9 +10,14 @@
 //   * 封装中：转圈 + “正在封装视频…”
 //   * 所有按钮 36×36 图标按钮，悬停显示半透明底
 
-use super::ffi::argb_a;
+mod layout;
+mod theme;
+
+pub(crate) use layout::{hit_test, layout_for, BarAction, Layout, MenuLayout, RectF};
+pub(crate) use theme::{palette, Palette, ThemeKind};
+
 use crate::AppState;
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Mutex, OnceLock};
 use tauri::{AppHandle, Manager};
 
@@ -36,95 +41,6 @@ pub(crate) enum BarMode {
 #[derive(Clone, Copy)]
 pub(crate) struct BarView {
     pub(crate) mode: BarMode,
-}
-
-// ---------------- 主题 ----------------
-
-/// 与前端 `recordly:theme` 一一对应的三套主题
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum ThemeKind {
-    Light,
-    Dark,
-    Midnight,
-}
-
-pub(crate) static THEME: AtomicU8 = AtomicU8::new(0);
-
-impl ThemeKind {
-    pub(crate) fn from_name(name: &str) -> Self {
-        match name.trim() {
-            "dark" => Self::Dark,
-            "midnight" => Self::Midnight,
-            _ => Self::Light,
-        }
-    }
-
-    pub(crate) fn store(self) {
-        THEME.store(self as u8, Ordering::Relaxed);
-    }
-
-    pub(crate) fn current() -> Self {
-        match THEME.load(Ordering::Relaxed) {
-            1 => Self::Dark,
-            2 => Self::Midnight,
-            _ => Self::Light,
-        }
-    }
-}
-
-/// GDI+ 颜色（0xAARRGGBB）调色板
-pub(crate) struct Palette {
-    pub(crate) bar_bg: u32,
-    pub(crate) border: u32,
-    pub(crate) text: u32,
-    pub(crate) muted: u32,
-    pub(crate) danger: u32,
-    pub(crate) warning: u32,
-    pub(crate) accent: u32,
-    pub(crate) hover: u32,
-    pub(crate) danger_hover: u32,
-    pub(crate) divider: u32,
-}
-
-pub(crate) fn palette(theme: ThemeKind) -> Palette {
-    match theme {
-        ThemeKind::Light => Palette {
-            bar_bg: 0xFFFF_FFFF,
-            border: 0xFFD8_E0EE,
-            text: 0xFF16_233D,
-            muted: 0xFF7C_8AA3,
-            danger: 0xFFC7_3036,
-            warning: 0xFFD9_8324,
-            accent: 0xFF33_63B6,
-            hover: argb_a(0x12, 0x33, 0x63, 0xB6),
-            danger_hover: argb_a(0x16, 0xC7, 0x30, 0x36),
-            divider: 0xFFDB_E2EF,
-        },
-        ThemeKind::Dark => Palette {
-            bar_bg: 0xFF1A_2231,
-            border: 0xFF2C_3850,
-            text: 0xFFEE_F3FF,
-            muted: 0xFF84_94B0,
-            danger: 0xFFFF_4D55,
-            warning: 0xFFF0_A441,
-            accent: 0xFF5B_8CE8,
-            hover: argb_a(0x1C, 0x5B, 0x8C, 0xE8),
-            danger_hover: argb_a(0x26, 0xFF, 0x4D, 0x55),
-            divider: 0xFF2C_3850,
-        },
-        ThemeKind::Midnight => Palette {
-            bar_bg: 0xFF13_1C3A,
-            border: 0xFF24_325C,
-            text: 0xFFEA_F1FF,
-            muted: 0xFF73_87B0,
-            danger: 0xFFFF_5470,
-            warning: 0xFFE6_A94B,
-            accent: 0xFF4A_7FD4,
-            hover: argb_a(0x20, 0x4A, 0x7F, 0xD4),
-            danger_hover: argb_a(0x28, 0xFF, 0x54, 0x70),
-            divider: 0xFF24_325C,
-        },
-    }
 }
 
 pub(crate) fn read_view() -> BarView {
@@ -281,21 +197,7 @@ pub(crate) fn apply_settings(s: BarSettings) {
     cfg.camera_preview_visible = s.camera_preview_visible;
     cfg.mic_device = s.mic_device;
     cfg.camera_device = s.camera_device;
-    if let Some(pos) = s.camera_position {
-        if !pos.trim().is_empty() {
-            cfg.camera_position = pos;
-        }
-    }
-    if let Some(shape) = s.camera_shape {
-        if ["round", "rect", "circle"].contains(&shape.as_str()) {
-            cfg.camera_shape = shape;
-        }
-    }
-    if let Some(scale) = s.camera_scale {
-        if scale.is_finite() {
-            cfg.camera_scale = scale.clamp(0.6, 1.8);
-        }
-    }
+    apply_camera_settings(&mut cfg, s.camera_position, s.camera_shape, s.camera_scale);
     if let Some(d) = s.displays {
         cfg.displays = d;
     }
@@ -307,6 +209,29 @@ pub(crate) fn apply_settings(s: BarSettings) {
     if let Some(i) = cfg.display {
         if i >= cfg.displays.len().max(1) {
             cfg.display = None;
+        }
+    }
+}
+
+fn apply_camera_settings(
+    cfg: &mut BarConfig,
+    position: Option<String>,
+    shape: Option<String>,
+    scale: Option<f32>,
+) {
+    if let Some(pos) = position {
+        if !pos.trim().is_empty() {
+            cfg.camera_position = pos;
+        }
+    }
+    if let Some(shape) = shape {
+        if ["round", "rect", "circle"].contains(&shape.as_str()) {
+            cfg.camera_shape = shape;
+        }
+    }
+    if let Some(scale) = scale {
+        if scale.is_finite() {
+            cfg.camera_scale = scale.clamp(0.6, 1.8);
         }
     }
 }
@@ -430,248 +355,6 @@ pub(crate) fn menu_snapshot() -> (Option<MenuKind>, Vec<MenuItemSnapshot>) {
         })
         .collect();
     (m.kind, entries)
-}
-
-// ---------------- 布局 ----------------
-
-pub(crate) const BAR_HEIGHT: f32 = 52.0;
-pub(crate) const BTN: f32 = 36.0;
-pub(crate) const PAD: f32 = 12.0;
-pub(crate) const GAP: f32 = 8.0;
-pub(crate) const DIVIDER_SPACE: f32 = 8.0;
-/// 下拉菜单：与胶囊的间距 / 每项高度 / 上下内边距 / 左右内边距 / 最小宽度
-pub(crate) const MENU_GAP: f32 = 6.0;
-pub(crate) const MENU_ITEM_H: f32 = 34.0;
-pub(crate) const MENU_PAD_V: f32 = 6.0;
-pub(crate) const MENU_PAD_H: f32 = 6.0;
-pub(crate) const MENU_MIN_W: f32 = 260.0;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(crate) enum BarAction {
-    Pause,
-    Home,
-    Discard,
-    Stop,
-    /// 待机态红色录制圆钮：直接开始录制
-    Record,
-    /// 待机态录制源：展开显示器 / 窗口菜单
-    Source,
-    /// 待机态麦克风：展开音频设备菜单（麦克风 + 电脑音频同一入口）
-    Mic,
-    /// 待机态摄像头：展开摄像头设备菜单
-    Camera,
-    /// 待机态倒计时切换
-    Countdown,
-    /// 待机态关闭悬浮条（回到主窗口）
-    Close,
-    /// 下拉菜单项（索引对应 MenuState.entries）
-    MenuPick(usize),
-}
-
-#[derive(Clone, Copy)]
-pub(crate) struct RectF {
-    pub(crate) x: f32,
-    pub(crate) y: f32,
-    pub(crate) w: f32,
-    pub(crate) h: f32,
-}
-
-impl RectF {
-    pub(crate) const fn new(x: f32, y: f32, w: f32, h: f32) -> Self {
-        Self { x, y, w, h }
-    }
-    pub(crate) fn contains(&self, px: f32, py: f32) -> bool {
-        px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
-    }
-    pub(crate) fn cx(&self) -> f32 {
-        self.x + self.w / 2.0
-    }
-    pub(crate) fn cy(&self) -> f32 {
-        self.y + self.h / 2.0
-    }
-}
-
-pub(crate) struct Slot {
-    pub(crate) action: BarAction,
-    pub(crate) rect: RectF,
-}
-
-/// 展开的菜单：面板矩形 + 每一项的矩形（与 MenuState.entries 一一对应）
-pub(crate) struct MenuLayout {
-    pub(crate) panel: RectF,
-    pub(crate) items: Vec<RectF>,
-}
-
-pub(crate) struct Layout {
-    /// 窗口宽高（含阴影留白，逻辑像素）
-    pub(crate) width: f32,
-    pub(crate) height: f32,
-    /// 胶囊本体矩形
-    pub(crate) pill: RectF,
-    pub(crate) slots: Vec<Slot>,
-    pub(crate) dividers: Vec<f32>,
-    pub(crate) timer: Option<RectF>,
-    pub(crate) hint: Option<RectF>,
-    pub(crate) source: Option<RectF>,
-    /// 倒计时圆/待机红点/封装转圈共用的方形区域
-    pub(crate) glyph: Option<RectF>,
-    /// 展开中的下拉菜单（胶囊上方）
-    pub(crate) menu: Option<MenuLayout>,
-}
-
-/// 按状态生成胶囊布局（逻辑像素，原点为窗口左上角）
-pub(crate) fn layout_for(view: BarView) -> Layout {
-    let btn_top = (BAR_HEIGHT - BTN) / 2.0;
-    let mut x = PAD;
-    let mut slots: Vec<Slot> = Vec::new();
-    let mut dividers: Vec<f32> = Vec::new();
-    let mut timer = None;
-    let mut hint = None;
-    let mut source = None;
-    let mut glyph = None;
-
-    let push_btn = |x: &mut f32, action: BarAction, slots: &mut Vec<Slot>| {
-        slots.push(Slot {
-            action,
-            rect: RectF::new(*x, btn_top, BTN, BTN),
-        });
-        *x += BTN + GAP;
-    };
-    let push_divider = |x: &mut f32, dividers: &mut Vec<f32>| {
-        *x += DIVIDER_SPACE;
-        dividers.push(*x + 0.5);
-        *x += 1.0 + DIVIDER_SPACE;
-    };
-
-    match view.mode {
-        BarMode::Active { .. } => {
-            // [停止] [计时] | [暂停] [丢弃] | [主界面]
-            push_btn(&mut x, BarAction::Stop, &mut slots);
-            timer = Some(RectF::new(x, 0.0, 56.0, BAR_HEIGHT));
-            x += 56.0 + GAP;
-            push_divider(&mut x, &mut dividers);
-            push_btn(&mut x, BarAction::Pause, &mut slots);
-            push_btn(&mut x, BarAction::Discard, &mut slots);
-            push_divider(&mut x, &mut dividers);
-            push_btn(&mut x, BarAction::Home, &mut slots);
-            x -= GAP;
-        }
-        BarMode::Countdown(_) => {
-            glyph = Some(RectF::new(x, btn_top, BTN, BTN));
-            x += BTN + 10.0;
-            hint = Some(RectF::new(x, 0.0, 158.0, BAR_HEIGHT));
-            x += 158.0;
-        }
-        BarMode::Stopping => {
-            glyph = Some(RectF::new(x + 2.0, (BAR_HEIGHT - 18.0) / 2.0, 18.0, 18.0));
-            x += 20.0 + 10.0;
-            hint = Some(RectF::new(x, 0.0, 132.0, BAR_HEIGHT));
-            x += 132.0;
-        }
-        BarMode::Idle => {
-            // 对齐原版 HUD：
-            // [录制圆钮][选择录制来源 ▾] │ [音频][摄像头] │ [倒计时] │ [主页][关闭]
-            let rec = RectF::new(x, btn_top, BTN, BTN);
-            glyph = Some(rec);
-            slots.push(Slot {
-                action: BarAction::Record,
-                rect: rec,
-            });
-            x += BTN + GAP;
-            let src = RectF::new(x, 0.0, 132.0, BAR_HEIGHT);
-            source = Some(src);
-            slots.push(Slot {
-                action: BarAction::Source,
-                rect: src,
-            });
-            x += 132.0 + GAP;
-            push_divider(&mut x, &mut dividers);
-            // 麦克风与系统声音共用一个入口（菜单里同时有设备列表和「电脑音频」）
-            push_btn(&mut x, BarAction::Mic, &mut slots);
-            push_btn(&mut x, BarAction::Camera, &mut slots);
-            push_divider(&mut x, &mut dividers);
-            let cd = RectF::new(x, btn_top, 46.0, BTN);
-            slots.push(Slot {
-                action: BarAction::Countdown,
-                rect: cd,
-            });
-            x += 46.0;
-            push_divider(&mut x, &mut dividers);
-            push_btn(&mut x, BarAction::Home, &mut slots);
-            push_btn(&mut x, BarAction::Close, &mut slots);
-            x -= GAP;
-        }
-    }
-
-    let pill_w = x + PAD;
-    let mut layout = Layout {
-        width: pill_w,
-        height: BAR_HEIGHT,
-        pill: RectF::new(0.0, 0.0, pill_w, BAR_HEIGHT),
-        slots,
-        dividers,
-        timer,
-        hint,
-        source,
-        glyph,
-        menu: None,
-    };
-
-    // 下拉菜单在胶囊上方展开（原版 HUD 贴屏幕底部，向上弹出不会出屏）
-    let (kind, entries) = menu_snapshot();
-    if kind.is_some() && !entries.is_empty() && matches!(view.mode, BarMode::Idle) {
-        let panel_h = entries.len() as f32 * MENU_ITEM_H + MENU_PAD_V * 2.0;
-        let panel_w = pill_w.max(MENU_MIN_W);
-        let shift = panel_h + MENU_GAP;
-        layout.pill.y += shift;
-        for s in &mut layout.slots {
-            s.rect.y += shift;
-        }
-        for opt in [
-            &mut layout.timer,
-            &mut layout.hint,
-            &mut layout.source,
-            &mut layout.glyph,
-        ] {
-            if let Some(r) = opt.as_mut() {
-                r.y += shift;
-            }
-        }
-        let items: Vec<RectF> = (0..entries.len())
-            .map(|i| {
-                RectF::new(
-                    MENU_PAD_H,
-                    MENU_PAD_V + i as f32 * MENU_ITEM_H,
-                    panel_w - MENU_PAD_H * 2.0,
-                    MENU_ITEM_H,
-                )
-            })
-            .collect();
-        layout.menu = Some(MenuLayout {
-            panel: RectF::new(0.0, 0.0, panel_w, panel_h),
-            items,
-        });
-        layout.width = panel_w.max(pill_w);
-        layout.height = shift + BAR_HEIGHT;
-    }
-
-    layout
-}
-
-/// 命中测试：返回被点中的按钮或菜单项（逻辑像素坐标）
-pub(crate) fn hit_test(layout: &Layout, px: f32, py: f32) -> Option<BarAction> {
-    if let Some(menu) = &layout.menu {
-        for (i, r) in menu.items.iter().enumerate() {
-            if r.contains(px, py) {
-                return Some(BarAction::MenuPick(i));
-            }
-        }
-    }
-    layout
-        .slots
-        .iter()
-        .find(|s| s.rect.contains(px, py))
-        .map(|s| s.action)
 }
 
 /// 计时文本：不足 1 小时显示 MM:SS，超过则 H:MM:SS

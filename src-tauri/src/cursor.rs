@@ -22,14 +22,19 @@ mod tests;
 
 pub use clock::SessionClock;
 #[allow(unused_imports)]
-pub use effects::draw_click_effect_progress;
+pub use effects::{draw_click_effect_progress, ClickEffectStyle};
 pub use meta::{cursor_meta_path, load_meta, save_meta, ClickEvent, CursorMeta, CursorPoint};
 #[allow(unused_imports)]
 pub use motion::{cursor_pose_at, sample_pos, CursorMotionCfg, CursorPose};
 #[allow(unused_imports)]
-pub use pixels::blit_sprite;
+pub use pixels::{blit_sprite, CursorFrame, SpriteCanvas};
 pub use render::CursorRenderConfig;
-pub use sampler::SamplerHandle;
-pub use track::{render_cursor_track, temp_cursor_track_path, CleanupOnDrop, ExportClipSpan};
+pub use sampler::{CaptureRegion, SamplerHandle};
+pub use track::{
+    render_cursor_track, temp_cursor_track_path, CleanupOnDrop, CursorRenderRequest, ExportClipSpan,
+};
 #[allow(unused_imports)]
-pub use zoom::{normalize_zooms, zoom_state_at, zoompan_filter, ZoomItem, ZoomState, NEUTRAL_ZOOM};
+pub use zoom::{
+    normalize_zooms, zoom_state_at, zoompan_filter, ZoomItem, ZoomPanRequest, ZoomState,
+    NEUTRAL_ZOOM,
+};

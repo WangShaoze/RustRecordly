@@ -17,10 +17,9 @@ import { assets as libraryAssets } from '../stores/assets.js'
 import { invoke } from '../api'
 import {
   clips, selectedClipId, selectedClip, totalDuration, totalDurationLabel, timelineDirty,
-  addAssetToTimeline, removeClip, resetClips, canUndo, canRedo, restoreTimeline,
-  selectedMediaClip, selectedMediaClipId, serializeMediaTimeline, updateMediaClip,
+  addAssetToTimeline, removeClip, resetClips, canUndo, canRedo,
+  selectedMediaClip, selectedMediaClipId, updateMediaClip,
 } from '../stores/editor.js'
-import { serializeOverlays, restoreOverlays } from '../stores/overlays.js'
 import { cursorCfg } from '../stores/cursor.js'
 import { useEditorPlayback } from '../composables/editor/useEditorPlayback.js'
 import { useEditorScene } from '../composables/editor/useEditorScene.js'

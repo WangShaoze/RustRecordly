@@ -7,6 +7,22 @@ import {
   shouldAutoInitZoom, markAutoZoomInitialized, telemetryMap,
 } from '../../stores/cursor.js'
 
+function collectClickTimes(timelineClips) {
+  const times = []
+  let offset = 0
+  for (const clip of timelineClips) {
+    const meta = telemetryMap[clip.path]
+    if (meta?.clicks?.length) {
+      for (const click of meta.clicks) {
+        if (click.t < clip.trimStart || click.t > clip.trimEnd) continue
+        times.push(offset + (click.t - clip.trimStart) / (clip.speed || 1))
+      }
+    }
+    offset += outputDuration(clip)
+  }
+  return times.sort((a, b) => a - b)
+}
+
 export function useEditorAutoZoom(seekToTime, currentTime) {
   const autoZoomStatus = ref('')
   const totalClicksCount = computed(() => countTimelineClicks(clips.value))
@@ -50,19 +66,7 @@ export function useEditorAutoZoom(seekToTime, currentTime) {
   watch(() => clips.value.map((c) => c.path).join('|'), () => { initAutoZoomOnMount() })
 
   function jumpToNextClick() {
-    const times = []
-    let offset = 0
-    for (const c of clips.value) {
-      const meta = telemetryMap[c.path]
-      if (meta?.clicks?.length) {
-        for (const cl of meta.clicks) {
-          if (cl.t < c.trimStart || cl.t > c.trimEnd) continue
-          times.push(offset + (cl.t - c.trimStart) / (c.speed || 1))
-        }
-      }
-      offset += outputDuration(c)
-    }
-    times.sort((a, b) => a - b)
+    const times = collectClickTimes(clips.value)
     if (!times.length) {
       autoZoomStatus.value = '当前素材没有鼠标点击记录'
       return

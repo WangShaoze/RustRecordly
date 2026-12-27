@@ -1,7 +1,7 @@
 use super::track::no_window;
 use super::*;
 use base64::Engine as _;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
 fn pt(t: f64, x: f64, y: f64) -> CursorPoint {
@@ -96,40 +96,58 @@ fn software_effect_and_sprite_draw_pixels() {
     let w = 200u32;
     let h = 200u32;
     let mut buf = vec![0u8; (w * h * 4) as usize];
-    draw_click_effect_progress(
-        &mut buf,
-        w,
-        h,
-        2,
-        100.0,
-        100.0,
-        60.0,
-        0.3,
-        (255.0, 0.0, 0.0),
-        1.0,
-    );
-    let non_zero = buf.chunks_exact(4).filter(|px| px[0] > 0).count();
+    let mut frame = CursorFrame {
+        pixels: &mut buf,
+        width: w,
+        height: h,
+    };
+    let effect = ClickEffectStyle {
+        kind: 2,
+        center: (100.0, 100.0),
+        base_radius: 60.0,
+        progress: 0.3,
+        rgb: (255.0, 0.0, 0.0),
+        alpha: 1.0,
+    };
+    draw_click_effect_progress(&mut frame, effect);
+    let non_zero = frame
+        .pixels
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[0] > 0)
+        .count();
     assert!(non_zero > 200, "圆环特效应产生非透明像素");
 
     // 8x8 实心白色方块精灵
     let sprite = vec![255u8; 8 * 8 * 4];
-    blit_sprite(&mut buf, w, h, &sprite, 8, 8, 10.0, 10.0, 20.0, 20.0, 1.0);
+    let sprite_canvas = SpriteCanvas {
+        pixels: &sprite,
+        source_width: 8,
+        source_height: 8,
+        x: 10.0,
+        y: 10.0,
+        width: 20.0,
+        height: 20.0,
+        alpha: 1.0,
+    };
+    blit_sprite(&mut frame, sprite_canvas);
     let idx = ((20 * w + 20) * 4) as usize;
-    assert_eq!(buf[idx], 255, "精灵图 alpha 应为 255");
-    assert_eq!(buf[idx + 1], 255, "精灵图 R 应为 255");
+    assert_eq!(frame.pixels[idx], 255, "精灵图 alpha 应为 255");
+    assert_eq!(frame.pixels[idx + 1], 255, "精灵图 R 应为 255");
 }
 
-/// 端到端验证：鼠标遥测 sidecar → 透明光标轨道 qtrle(.mov) → ffmpeg 解码 alpha 非空
-#[test]
-fn cursor_track_renders_transparent_mov_from_sidecar() {
-    let ff = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tools/ffmpeg.exe");
-    if !ff.is_file() {
-        return;
-    }
-    let dir = std::env::temp_dir().join(format!("rl-cur-test-{}", std::process::id()));
-    let _ = std::fs::create_dir_all(&dir);
-    let fake_video = dir.join("clip.mp4");
-    let meta = CursorMeta {
+struct CursorTrackFixture {
+    ffmpeg: PathBuf,
+    dir: PathBuf,
+    fake_video: PathBuf,
+    out_mov: PathBuf,
+    cfg: CursorRenderConfig,
+    spans: Vec<ExportClipSpan>,
+}
+
+fn cursor_meta_fixture() -> CursorMeta {
+    CursorMeta {
         version: 1,
         width: 320,
         height: 180,
@@ -142,10 +160,10 @@ fn cursor_track_renders_transparent_mov_from_sidecar() {
             y: 0.5,
             button: 0,
         }],
-    };
-    save_meta(&fake_video, &meta).unwrap();
-    assert!(load_meta(&fake_video).is_some());
+    }
+}
 
+fn cursor_render_config_fixture() -> CursorRenderConfig {
     // 16x16 红色实心精灵
     let mut rgba = Vec::new();
     for _ in 0..256 {
@@ -165,6 +183,19 @@ fn cursor_track_renders_transparent_mov_from_sidecar() {
         ..Default::default()
     };
     cfg.sprite_b64 = base64::engine::general_purpose::STANDARD.encode(&rgba);
+    cfg
+}
+
+fn cursor_track_fixture() -> Option<CursorTrackFixture> {
+    let ff = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../tools/ffmpeg.exe");
+    if !ff.is_file() {
+        return None;
+    }
+    let dir = std::env::temp_dir().join(format!("rl-cur-test-{}", std::process::id()));
+    let _ = std::fs::create_dir_all(&dir);
+    let fake_video = dir.join("clip.mp4");
+    save_meta(&fake_video, &cursor_meta_fixture()).unwrap();
+    let cfg = cursor_render_config_fixture();
     let out_mov = dir.join("track.mov");
     let spans = vec![ExportClipSpan {
         path: fake_video.clone(),
@@ -173,36 +204,48 @@ fn cursor_track_renders_transparent_mov_from_sidecar() {
         speed: 1.0,
         timeline_offset: 0.0,
     }];
-    let res = render_cursor_track(
-        &ff,
-        &out_mov,
-        &spans,
-        &[],
-        &cfg,
-        320,
-        180,
-        0,
-        0,
-        320,
-        180,
-        30,
-        1.0,
-        &dir,
-        &|_| {},
-    )
-    .expect("渲染光标轨道失败")
-    .expect("应生成轨道文件");
-    assert!(res.exists() && res.metadata().unwrap().len() > 0);
+    Some(CursorTrackFixture {
+        ffmpeg: ff,
+        dir,
+        fake_video,
+        out_mov,
+        cfg,
+        spans,
+    })
+}
 
+fn render_fixture_track(fixture: &CursorTrackFixture) -> PathBuf {
+    render_cursor_track(&CursorRenderRequest {
+        ffmpeg: &fixture.ffmpeg,
+        output_mov: &fixture.out_mov,
+        clips: &fixture.spans,
+        zooms: &[],
+        cfg: &fixture.cfg,
+        canvas_width: 320,
+        canvas_height: 180,
+        pad_x: 0,
+        pad_y: 0,
+        source_width: 320,
+        source_height: 180,
+        fps: 30,
+        total: 1.0,
+        cache_dir: &fixture.dir,
+        progress_cb: &|_| {},
+    })
+    .expect("渲染光标轨道失败")
+    .expect("应生成轨道文件")
+}
+
+fn decode_fixture_track(fixture: &CursorTrackFixture, res: &Path) -> std::process::Output {
     // 用 ffmpeg 解码第 0.35s 帧为 rgba 原始字节，检查存在 alpha>200 的光标像素
-    let mut cmd = Command::new(&ff);
+    let mut cmd = Command::new(&fixture.ffmpeg);
     cmd.arg("-hide_banner")
         .arg("-loglevel")
         .arg("error")
         .arg("-ss")
         .arg("0.35")
         .arg("-i")
-        .arg(&res)
+        .arg(res)
         .arg("-frames:v")
         .arg("1")
         .arg("-f")
@@ -213,9 +256,35 @@ fn cursor_track_renders_transparent_mov_from_sidecar() {
         .stdout(Stdio::piped())
         .stderr(Stdio::null());
     no_window(&mut cmd);
-    let out = cmd.output().unwrap();
+    cmd.output().unwrap()
+}
+
+fn assert_cursor_track_results(
+    fixture: &CursorTrackFixture,
+    res: &Path,
+    out: &std::process::Output,
+) {
+    assert!(load_meta(&fixture.fake_video).is_some());
+    assert!(res.exists() && res.metadata().unwrap().len() > 0);
     assert!(out.status.success(), "解码 qtrle 失败");
-    let opaque = out.stdout.chunks_exact(4).filter(|px| px[3] > 200).count();
+    let opaque = out
+        .stdout
+        .as_chunks::<4>()
+        .0
+        .iter()
+        .filter(|px| px[3] > 200)
+        .count();
     assert!(opaque > 20, "透明轨道里应包含光标/点击像素，实际 {opaque}");
-    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 端到端验证：鼠标遥测 sidecar → 透明光标轨道 qtrle(.mov) → ffmpeg 解码 alpha 非空
+#[test]
+fn cursor_track_renders_transparent_mov_from_sidecar() {
+    let Some(fixture) = cursor_track_fixture() else {
+        return;
+    };
+    let res = render_fixture_track(&fixture);
+    let out = decode_fixture_track(&fixture, &res);
+    assert_cursor_track_results(&fixture, &res, &out);
+    let _ = std::fs::remove_dir_all(&fixture.dir);
 }

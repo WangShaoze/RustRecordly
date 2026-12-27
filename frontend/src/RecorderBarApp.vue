@@ -70,102 +70,109 @@ onBeforeUnmount(() => {
   unsubs.forEach((fn) => fn && fn())
 })
 
-async function cmd(type) {
-  // 保留给主窗口做 UI 同步；即使事件丢失，下面的直接后端调用仍能完成操作
-  await emitTo('main', 'recorder-bar:command', { type })
+async function cancelCountdown() {
+  await invoke('cancel_recording_start').catch(() => false)
+  state.value = 'idle'
+  countdownValue.value = 0
+}
 
-  if (type === 'cancel-countdown') {
-    await invoke('cancel_recording_start').catch(() => false)
+async function togglePause() {
+  const current = await invoke('get_recording_state').catch(() => null)
+  if (!current?.recording) return
+  const command = current.paused ? 'resume_recording' : 'pause_recording'
+  await invoke(command).catch(() => false)
+  await pollState()
+}
+
+async function discardRecording() {
+  // 先同步「正在收尾」，避免主窗口轮询在 ffmpeg 退出前恢复录制中心。
+  localStorage.setItem('recordly:bar-stopping', '1')
+  state.value = 'stopping'
+  await emitTo('main', 'recorder-bar:command', { type: 'stopping' })
+  await invoke('discard_recording').catch(() => false)
+  localStorage.removeItem('recordly:bar-stopping')
+  localStorage.setItem('recordly:bar-discard', '1')
+  await emitTo('main', 'recorder-bar:finished', { discarded: true })
+  await invoke('hide_recorder_bar').catch(() => false)
+  state.value = 'idle'
+  elapsed.value = 0
+}
+
+function idleStartParams() {
+  return {
+    fps: Number(localStorage.getItem('recordly:fps')) || 30,
+    regionEnabled: false,
+    region: null,
+    mic: localStorage.getItem('recordly:mic') !== '0',
+    micDevice: localStorage.getItem('recordly:mic-device') || null,
+    systemAudio: false,
+    systemAudioDevice: localStorage.getItem('recordly:system-audio-device') || null,
+    camera: false,
+    cameraDevice: localStorage.getItem('recordly:camera-device') || null,
+    cameraPosition: localStorage.getItem('recordly:camera-position') || 'bottomRight',
+    cameraShape: localStorage.getItem('recordly:camera-shape') || 'round',
+    cameraScale: Number(localStorage.getItem('recordly:camera-scale')) || 1,
+    display: null,
+    window: null,
+    quality: localStorage.getItem('recordly:quality') || 'standard',
+    countdown: Number(localStorage.getItem('recordly:countdown')) || 0,
+  }
+}
+
+async function startIdleRecording() {
+  try {
+    await invoke('start_recording', { params: idleStartParams() })
+    state.value = 'recording'
+  } catch (e) {
+    const message = typeof e === 'string' ? e : (e?.message || '无法启动录制')
+    localStorage.setItem('recordly:bar-error', message)
+    await emitTo('main', 'recorder-bar:finished', { path: null, error: message, discarded: false })
     state.value = 'idle'
-    countdownValue.value = 0
+  }
+}
+
+async function stopCurrentRecording() {
+  let path = null
+  let error = ''
+  state.value = 'stopping'
+  // 后端退出前持续报告 recording=true，双保险防止录制中心被录进成片。
+  localStorage.setItem('recordly:bar-stopping', '1')
+  await emitTo('main', 'recorder-bar:command', { type: 'stopping' })
+  try {
+    path = await invoke('stop_recording')
+  } catch (e) {
+    error = typeof e === 'string' ? e : (e?.message || '录制封装失败')
+    console.error('[bar] stop failed:', e)
+  }
+  localStorage.removeItem('recordly:bar-stopping')
+  localStorage.setItem('recordly:bar-finished-path', path || '')
+  if (error) localStorage.setItem('recordly:bar-error', error)
+  // 主窗口轮询也会读取 localStorage，事件丢失不会丢失录制结果。
+  await emitTo('main', 'recorder-bar:finished', { path, error, discarded: false })
+  await invoke('hide_recorder_bar').catch(() => false)
+  state.value = 'idle'
+  elapsed.value = 0
+}
+
+async function toggleRecord() {
+  if (state.value === 'countdown') {
+    await cancelCountdown()
     return
   }
-  if (type === 'toggle-pause') {
-    const s = await invoke('get_recording_state').catch(() => null)
-    if (!s?.recording) return
-    if (s.paused) await invoke('resume_recording').catch(() => false)
-    else await invoke('pause_recording').catch(() => false)
-    await pollState()
+  if (state.value === 'idle') {
+    await startIdleRecording()
     return
   }
-  if (type === 'discard-recording') {
-    // 先同步告诉主窗口「正在收尾」，避免主窗口轮询在 ffmpeg 退出前恢复录制中心
-    localStorage.setItem('recordly:bar-stopping', '1')
-    state.value = 'stopping'
-    await emitTo('main', 'recorder-bar:command', { type: 'stopping' })
-    await invoke('discard_recording').catch(() => false)
-    localStorage.removeItem('recordly:bar-stopping')
-    localStorage.setItem('recordly:bar-discard', '1')
-    await emitTo('main', 'recorder-bar:finished', { discarded: true })
-    await invoke('hide_recorder_bar').catch(() => false)
-    state.value = 'idle'
-    elapsed.value = 0
-    return
-  }
-  if (type === 'toggle-record') {
-    if (state.value === 'countdown') {
-      // 倒计时中点击 = 取消
-      await invoke('cancel_recording_start').catch(() => false)
-      state.value = 'idle'
-      countdownValue.value = 0
-      return
-    }
-    if (state.value === 'idle') {
-      // 待机态：悬浮条自己拉起录制（设置项从主窗口持久化到 localStorage）
-      const fps = Number(localStorage.getItem('recordly:fps')) || 30
-      const mic = localStorage.getItem('recordly:mic') !== '0'
-      const quality = localStorage.getItem('recordly:quality') || 'standard'
-      const countdown = Number(localStorage.getItem('recordly:countdown')) || 0
-      try {
-        await invoke('start_recording', {
-          fps,
-          regionEnabled: false,
-          region: null,
-          mic,
-          micDevice: localStorage.getItem('recordly:mic-device') || null,
-          systemAudio: false,
-          systemAudioDevice: localStorage.getItem('recordly:system-audio-device') || null,
-          camera: false,
-          cameraDevice: localStorage.getItem('recordly:camera-device') || null,
-          cameraPosition: localStorage.getItem('recordly:camera-position') || 'bottomRight',
-          cameraShape: localStorage.getItem('recordly:camera-shape') || 'round',
-          cameraScale: Number(localStorage.getItem('recordly:camera-scale')) || 1,
-          display: null,
-          window: null,
-          quality,
-          countdown,
-        })
-        state.value = 'recording'
-      } catch (e) {
-        const msg = typeof e === 'string' ? e : (e?.message || '无法启动录制')
-        localStorage.setItem('recordly:bar-error', msg)
-        await emitTo('main', 'recorder-bar:finished', { path: null, error: msg, discarded: false })
-        state.value = 'idle'
-      }
-      return
-    }
-    let path = null
-    let error = ''
-    state.value = 'stopping'
-    // 立刻锁定主窗口状态为 stopping，并在 localStorage 留下同源标记：
-    // 后端在 ffmpeg 真正退出前也会持续报告 recording=true，双保险防止录制中心入镜
-    localStorage.setItem('recordly:bar-stopping', '1')
-    await emitTo('main', 'recorder-bar:command', { type: 'stopping' })
-    try {
-      path = await invoke('stop_recording')
-    } catch (e) {
-      error = typeof e === 'string' ? e : (e?.message || '录制封装失败')
-      console.error('[bar] stop failed:', e)
-    }
-    localStorage.removeItem('recordly:bar-stopping')
-    localStorage.setItem('recordly:bar-finished-path', path || '')
-    if (error) localStorage.setItem('recordly:bar-error', error)
-    // 定向通知主窗口；即便事件丢失，主窗口的轮询兜底也会捡到 localStorage 里的结果
-    await emitTo('main', 'recorder-bar:finished', { path, error, discarded: false })
-    await invoke('hide_recorder_bar').catch(() => false)
-    state.value = 'idle'
-    elapsed.value = 0
-  }
+  await stopCurrentRecording()
+}
+
+async function cmd(type) {
+  // 保留给主窗口同步 UI；直接后端调用不依赖该事件是否送达。
+  await emitTo('main', 'recorder-bar:command', { type })
+  if (type === 'cancel-countdown') await cancelCountdown()
+  else if (type === 'toggle-pause') await togglePause()
+  else if (type === 'discard-recording') await discardRecording()
+  else if (type === 'toggle-record') await toggleRecord()
 }
 </script>
 

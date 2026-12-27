@@ -38,8 +38,8 @@ function onCreated(req) {
 
 /** 打开已有项目：加载工程（屏幕 + 摄像头 + 独立音轨）后跳转编辑器 */
 async function onOpenProject(p) {
-  await openProject(p.id)
-  emit('navigate', 'editor')
+  const project = await openProject(p.id)
+  if (project) emit('navigate', 'editor')
 }
 
 /**

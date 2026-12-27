@@ -245,25 +245,30 @@ export function buildProjectContent() {
 }
 
 /** 保存当前项目：录制项目直接写回 project.recordly；空项目保留 localStorage */
-export function saveCurrentTimeline() {
-  if (!currentProject.value) return
+export async function saveCurrentTimeline() {
+  if (!currentProject.value) return false
   const timeline = serializeTimeline()
   const media = serializeMediaTimeline()
   const overlays = serializeOverlays()
   const p = customProjects.value.find((x) => x.id === currentProject.value.id)
-  if (p) {
-    p.timeline = timeline
-    p.media = media
-    p.overlays = overlays
-    persistCustomProjects()
-  }
-  if (currentProject.value.dir) {
-    const path = `${norm(currentProject.value.dir)}/project.recordly`
-    invoke('save_project_file', { path, content: JSON.stringify(buildProjectContent(), null, 2) })
-      .catch((e) => console.warn('保存工程文件失败', e))
+  try {
+    if (p) {
+      p.timeline = timeline
+      p.media = media
+      p.overlays = overlays
+      persistCustomProjects()
+    }
+    if (currentProject.value.dir) {
+      const path = `${norm(currentProject.value.dir)}/project.recordly`
+      await invoke('save_project_file', { path, content: JSON.stringify(buildProjectContent(), null, 2) })
+    }
+  } catch (e) {
+    console.warn('保存工程文件失败', e)
+    return false
   }
   timelineDirty.value = false
   currentProject.value.dirty = false
+  return true
 }
 
 /** 打开项目：录制工程 → 载入全部轨道；空项目 → 空编辑器 */

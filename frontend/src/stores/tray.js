@@ -1,6 +1,6 @@
 import { ref, computed, watch } from 'vue'
 import { invoke } from '../api'
-import { registerRecording, refreshAssets, assets, fmtDuration } from './assets'
+import { fmtDuration } from './assets'
 
 /**
  * 录制会话状态（应用级全局，真实后端版本）
@@ -143,22 +143,24 @@ async function enterRecording() {
   let path = null
   try {
     path = await invoke('start_recording', {
-      fps: fps.value,
-      regionEnabled: false,
-      region: null,
-      mic: micOn.value,
-      micDevice: micDevice.value,
-      systemAudio: systemAudioOn.value,
-      systemAudioDevice: systemAudioDevice.value,
-      camera: cameraOn.value,
-      cameraDevice: cameraDevice.value,
-      cameraPosition: cameraPipPosition.value,
-      cameraShape: cameraPipShape.value,
-      cameraScale: cameraPipScale.value,
-      quality: quality.value,
-      countdown: countdownSeconds.value,
-      display: displayIndex.value,
-      window: null,
+      params: {
+        fps: fps.value,
+        regionEnabled: false,
+        region: null,
+        mic: micOn.value,
+        micDevice: micDevice.value,
+        systemAudio: systemAudioOn.value,
+        systemAudioDevice: systemAudioDevice.value,
+        camera: cameraOn.value,
+        cameraDevice: cameraDevice.value,
+        cameraPosition: cameraPipPosition.value,
+        cameraShape: cameraPipShape.value,
+        cameraScale: cameraPipScale.value,
+        quality: quality.value,
+        countdown: countdownSeconds.value,
+        display: displayIndex.value,
+        window: null,
+      },
     })
   } catch (e) {
     const msg = errorText(e, '无法启动录制')

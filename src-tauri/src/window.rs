@@ -70,8 +70,9 @@ pub(crate) fn set_bar_theme(theme: String) {
 
 /// 前端把当前录制参数推送给原生悬浮条：
 /// 待机态可以直接在条上切换录制源 / 麦克风 / 倒计时，并由红色录制钮启动录制。
-#[tauri::command]
-pub(crate) fn set_bar_settings(
+#[derive(serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct BarSettingsInput {
     fps: u32,
     quality: String,
     mic: bool,
@@ -88,25 +89,34 @@ pub(crate) fn set_bar_settings(
     camera_preview_visible: bool,
     mic_device: Option<String>,
     camera_device: Option<String>,
-) {
-    bar::set_settings(bar::BarSettings {
-        fps,
-        quality,
-        mic,
-        countdown,
-        display,
-        source_label,
-        displays,
-        system_audio,
-        system_audio_device,
-        camera,
-        camera_position,
-        camera_shape,
-        camera_scale,
-        camera_preview_visible,
-        mic_device,
-        camera_device,
-    });
+}
+
+impl From<BarSettingsInput> for bar::BarSettings {
+    fn from(input: BarSettingsInput) -> Self {
+        Self {
+            fps: input.fps,
+            quality: input.quality,
+            mic: input.mic,
+            countdown: input.countdown,
+            display: input.display,
+            source_label: input.source_label,
+            displays: input.displays,
+            system_audio: input.system_audio,
+            system_audio_device: input.system_audio_device,
+            camera: input.camera,
+            camera_position: input.camera_position,
+            camera_shape: input.camera_shape,
+            camera_scale: input.camera_scale,
+            camera_preview_visible: input.camera_preview_visible,
+            mic_device: input.mic_device,
+            camera_device: input.camera_device,
+        }
+    }
+}
+
+#[tauri::command]
+pub(crate) fn set_bar_settings(settings: BarSettingsInput) {
+    bar::set_settings(settings.into());
 }
 
 /// 隐藏悬浮录制条并恢复主窗口
@@ -126,137 +136,138 @@ pub(crate) fn exit_app(app: AppHandle, state: State<AppState>) {
     app.exit(0);
 }
 
-pub(crate) fn run() {
-    // 独立演示入口：只显示原生悬浮条，不启动 Tauri / WebView2，用于验证外观与捕获排除
-    if std::env::var("RECORDLY_BAR_DEMO").is_ok() {
-        bar::run_demo();
-    }
-    boot_log("main() entered");
-    std::panic::set_hook(Box::new(|info| {
-        boot_log(&format!("PANIC: {info}"));
-    }));
-    let builder = tauri::Builder::default();
-    boot_log("builder created");
-    let builder = builder.manage(AppState {
+fn initial_state() -> AppState {
+    AppState {
         recorder: Mutex::new(None),
         ffmpeg: find_ffmpeg(),
         pending: Mutex::new(None),
         stopping: AtomicBool::new(false),
+    }
+}
+
+fn init_data_dir(app: &AppHandle) {
+    // 安装到 Program Files 时 exe 同级目录不可写，录制文件必须落在用户数据目录。
+    if let Ok(dir) = app.path().app_local_data_dir() {
+        let _ = std::fs::create_dir_all(&dir);
+        let _ = DATA_DIR.set(dir);
+        boot_log(&format!("data dir = {:?}", DATA_DIR.get()));
+    }
+}
+
+fn configure_main_window(window: &tauri::WebviewWindow) {
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| window.primary_monitor().ok().flatten());
+    if let Some(monitor) = monitor {
+        let size = monitor.size();
+        let width = (size.width as f64 * 0.8).round() as u32;
+        let height = (size.height as f64 * 0.8).round() as u32;
+        boot_log(&format!(
+            "setup monitor {}x{} scale={}",
+            size.width,
+            size.height,
+            monitor.scale_factor()
+        ));
+        if width > 1024 {
+            let _ = window.set_size(tauri::PhysicalSize::new(width, height));
+            let _ = window.center();
+        }
+    } else {
+        boot_log("setup no monitor found");
+    }
+
+    // 窗口先按屏幕计算尺寸并居中，再显示，避免启动时发生尺寸跳变。
+    let _ = window.show();
+    let _ = window.set_focus();
+    let main = window.clone();
+    window.on_window_event(move |event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            api.prevent_close();
+            let _ = main.emit("app://close-requested", ());
+        }
     });
-    boot_log("manage done");
+}
+
+fn handle_tray_icon_event(app: &AppHandle, event: TrayIconEvent) {
+    if let TrayIconEvent::Click {
+        button: MouseButton::Left,
+        button_state: MouseButtonState::Up,
+        ..
+    } = event
+    {
+        toggle_main_window(app);
+    }
+}
+
+fn handle_tray_menu_event(app: &AppHandle, id: &str) {
+    match id {
+        "tray_toggle" => toggle_main_window(app),
+        "tray_hide" => tray_hide_window(app),
+        "tray_record" => {
+            // 录制状态机在前端，托盘只发送完整流程的触发信号。
+            let _ = app.emit("tray://toggle-recording", ());
+        }
+        "tray_quit" => {
+            let state: State<AppState> = app.state();
+            let session = state.recorder.lock().unwrap().take();
+            if let Some(session) = session {
+                let _ = session.finish(&state.ffmpeg);
+            }
+            app.exit(0);
+        }
+        _ => {}
+    }
+}
+
+fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let toggle = MenuItem::with_id(app, "tray_toggle", "显示 / 隐藏主窗口", true, None::<&str>)?;
+    let hide = MenuItem::with_id(app, "tray_hide", "最小化到托盘", true, None::<&str>)?;
+    let record = MenuItem::with_id(app, "tray_record", "开始 / 停止录制", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "tray_quit", "退出 Recordly", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&toggle, &hide, &record, &quit])?;
+    let icon = app
+        .default_window_icon()
+        .cloned()
+        .expect("bundle icon is required for tray");
+
+    // 原生 Win32 悬浮条替代 WebView2，确保录制时可被 DisplayAffinity 排除。
+    TrayIconBuilder::with_id("main")
+        .icon(icon)
+        .menu(&menu)
+        .tooltip("Recordly · Rust Edition")
+        .show_menu_on_left_click(false)
+        .on_tray_icon_event(|tray, event| handle_tray_icon_event(tray.app_handle(), event))
+        .on_menu_event(|tray, event| handle_tray_menu_event(tray.app_handle(), event.id().as_ref()))
+        .build(app)?;
+    Ok(())
+}
+
+fn setup_app(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    boot_log("setup() entered");
+    init_data_dir(app.handle());
+    if std::env::var("RECORDLY_SELFTEST").is_ok() {
+        run_startup_selftest(app.handle().clone());
+    }
+    if let Some(window) = app.get_webview_window("main") {
+        configure_main_window(&window);
+    }
+    setup_tray(app)
+}
+
+pub(crate) fn run() {
+    // 独立演示入口只显示原生悬浮条，用于验证外观与捕获排除。
+    if std::env::var("RECORDLY_BAR_DEMO").is_ok() {
+        bar::run_demo();
+    }
+    boot_log("main() entered");
+    std::panic::set_hook(Box::new(|info| boot_log(&format!("PANIC: {info}"))));
+
+    let builder = tauri::Builder::default().manage(initial_state());
     let context = tauri::generate_context!();
-    boot_log("context built");
     builder
-        .setup(|app| {
-            boot_log("setup() entered");
-            // 数据根目录固定到用户可写位置：安装到 Program Files 时 exe 同级目录不可写，
-            // 录制文件必须落在 %LOCALAPPDATA%\<identifier> 下
-            if let Ok(dir) = app.path().app_local_data_dir() {
-                let _ = std::fs::create_dir_all(&dir);
-                let _ = DATA_DIR.set(dir);
-                boot_log(&format!("data dir = {:?}", DATA_DIR.get()));
-            }
-            // 启动自检（RECORDLY_SELFTEST=1）：不依赖前端页面，直接在真实进程里验证录制链路
-            if std::env::var("RECORDLY_SELFTEST").is_ok() {
-                run_startup_selftest(app.handle().clone());
-            }
-            // 初始窗口大小 = 所在屏幕的 80%（宽高均按显示器物理分辨率计算）
-            // 窗口在配置里是 visible:false 创建的：先按屏幕算好尺寸并居中，再显示，
-            // 避免先弹出配置里的默认尺寸、再缩放到 80% 的跳变观感
-            if let Some(window) = app.get_webview_window("main") {
-                let mon = window
-                    .current_monitor()
-                    .ok()
-                    .flatten()
-                    .or_else(|| window.primary_monitor().ok().flatten());
-                match mon {
-                    Some(monitor) => {
-                        let size = monitor.size();
-                        let scale = monitor.scale_factor();
-                        eprintln!(
-                            "[setup] monitor {}x{} scale={}",
-                            size.width, size.height, scale
-                        );
-                        let w = (size.width as f64 * 0.8).round() as u32;
-                        let h = (size.height as f64 * 0.8).round() as u32;
-                        if w > 1024 {
-                            let _ = window.set_size(tauri::PhysicalSize::new(w, h));
-                            let _ = window.center();
-                        }
-                    }
-                    None => eprintln!("[setup] no monitor found"),
-                }
-                let _ = window.show();
-                let _ = window.set_focus();
-                // 关闭按钮 / Alt+F4：不直接退出，先交给前端弹窗让用户选择
-                // 「最小化到托盘」还是「直接退出」，只有确认退出时才停止录制
-                let win = window.clone();
-                window.on_window_event(move |event| {
-                    if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                        api.prevent_close();
-                        let _ = win.emit("app://close-requested", ());
-                    }
-                });
-            }
-
-            // ---------- 系统托盘：显示/隐藏、录制开关、退出 ----------
-            let item_toggle =
-                MenuItem::with_id(app, "tray_toggle", "显示 / 隐藏主窗口", true, None::<&str>)?;
-            let item_hide =
-                MenuItem::with_id(app, "tray_hide", "最小化到托盘", true, None::<&str>)?;
-            let item_record =
-                MenuItem::with_id(app, "tray_record", "开始 / 停止录制", true, None::<&str>)?;
-            let item_quit =
-                MenuItem::with_id(app, "tray_quit", "退出 Recordly", true, None::<&str>)?;
-            let menu =
-                Menu::with_items(app, &[&item_toggle, &item_hide, &item_record, &item_quit])?;
-            let icon = app
-                .default_window_icon()
-                .cloned()
-                .expect("bundle icon is required for tray");
-
-            // 悬浮录制条改为原生 Win32 GDI 窗口（见 bar.rs），不再创建 WebView2 悬浮窗：
-            // WebView2 子窗口树不被 WDA_EXCLUDEFROMCAPTURE 从录制画面中剔除，会留下黑框。
-
-            let _tray = TrayIconBuilder::with_id("main")
-                .icon(icon)
-                .menu(&menu)
-                .tooltip("Recordly · Rust Edition")
-                // 左键点击直接切换窗口；右键呼出菜单（Windows 惯例）
-                .show_menu_on_left_click(false)
-                .on_tray_icon_event(|tray, event| {
-                    if let TrayIconEvent::Click {
-                        button: MouseButton::Left,
-                        button_state: MouseButtonState::Up,
-                        ..
-                    } = event
-                    {
-                        toggle_main_window(tray.app_handle());
-                    }
-                })
-                .on_menu_event(|tray, event| {
-                    let app = tray.app_handle();
-                    match event.id().as_ref() {
-                        "tray_toggle" => toggle_main_window(app),
-                        "tray_hide" => tray_hide_window(app),
-                        "tray_record" => {
-                            // 录制状态机在前端，托盘只发信号，由前端执行完整流程（含归档）
-                            let _ = app.emit("tray://toggle-recording", ());
-                        }
-                        "tray_quit" => {
-                            let state: State<AppState> = app.state();
-                            let session = state.recorder.lock().unwrap().take();
-                            if let Some(session) = session {
-                                let _ = session.finish(&state.ffmpeg);
-                            }
-                            app.exit(0);
-                        }
-                        _ => {}
-                    }
-                })
-                .build(app)?;
-            Ok(())
-        })
+        .setup(|app| setup_app(app))
         .invoke_handler(tauri::generate_handler![
             crate::media::primary_resolution,
             crate::media::probe_video,

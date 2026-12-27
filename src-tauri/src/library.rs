@@ -1,7 +1,9 @@
+mod recordings;
+
 use crate::cursor;
-use crate::media::{gen_thumbnail, parse_duration};
+use crate::file_store::save_atomically;
 use crate::paths::{cache_dir, videos_dir};
-use crate::process::{boot_log, no_window};
+use crate::process::boot_log;
 use crate::recording::{camera_meta_path, camera_output_path};
 use crate::state::AppState;
 use serde::Serialize;
@@ -36,128 +38,7 @@ pub(crate) struct RecordingMeta {
 #[tauri::command]
 pub(crate) fn list_recordings(state: State<AppState>) -> Vec<RecordingMeta> {
     boot_log("list_recordings called");
-    let dir = videos_dir();
-    let mut list = Vec::new();
-    if let Ok(entries) = std::fs::read_dir(&dir) {
-        for entry in entries.flatten() {
-            let p = entry.path();
-            // 项目文件夹（含 screen/camera/音轨/工程文件）由 list_projects 展示，
-            // 素材库只扫描散落的旧媒体文件，避免同一段录制出现两次。
-            if p.is_dir() {
-                continue;
-            }
-            let ext = p
-                .extension()
-                .and_then(|e| e.to_str())
-                .unwrap_or("")
-                .to_ascii_lowercase();
-            let media_kind =
-                if matches!(ext.as_str(), "mp3" | "wav" | "m4a" | "aac" | "ogg" | "flac") {
-                    "audio"
-                } else if matches!(ext.as_str(), "mp4" | "mkv" | "webm") {
-                    "video"
-                } else {
-                    continue;
-                };
-            let meta = entry.metadata().ok();
-            let modified = meta
-                .as_ref()
-                .and_then(|m| m.modified().ok())
-                .map(|t| chrono::DateTime::<chrono::Local>::from(t).to_rfc3339())
-                .unwrap_or_default();
-            // 摄像头文件是主录屏的关联轨，不作为另一条独立素材重复展示。
-            let stem = p
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .unwrap_or("v")
-                .to_owned();
-            if media_kind == "video" && stem.ends_with("-camera") {
-                continue;
-            }
-            // 缩略图缓存（按文件名）；音频没有画面，不生成空缩略图。
-            let thumb_path = cache_dir().join(format!("rec_{stem}.png"));
-            if media_kind == "video" && !thumb_path.exists() {
-                if !gen_thumbnail(&state.ffmpeg, &p, &thumb_path, Some("0.5")) {
-                    let _ = std::fs::remove_file(&thumb_path);
-                    gen_thumbnail(&state.ffmpeg, &p, &thumb_path, None);
-                }
-            }
-            // 一次 ffmpeg 调用同时解析时长与是否有音轨；失败时短暂重试一次
-            let (duration, has_audio) = {
-                let mut result = (0.0, false);
-                for attempt in 0..2 {
-                    let mut cmd = Command::new(&state.ffmpeg);
-                    cmd.arg("-hide_banner")
-                        .arg("-i")
-                        .arg(&p)
-                        .stdout(Stdio::null())
-                        .stderr(Stdio::piped());
-                    no_window(&mut cmd);
-                    result = cmd
-                        .output()
-                        .map(|o| {
-                            let err = String::from_utf8_lossy(&o.stderr);
-                            (parse_duration(&err), err.contains("Audio:"))
-                        })
-                        .unwrap_or((0.0, false));
-                    if result.0 > 0.0 || attempt == 1 {
-                        break;
-                    }
-                    std::thread::sleep(std::time::Duration::from_millis(300));
-                }
-                result
-            };
-            let created = meta
-                .as_ref()
-                .and_then(|m| m.created().ok())
-                .map(|t| chrono::DateTime::<chrono::Local>::from(t).to_rfc3339())
-                .unwrap_or_default();
-            let camera_path = camera_output_path(&p);
-            let camera = if media_kind == "video" && camera_path.is_file() {
-                let value = std::fs::read_to_string(camera_meta_path(&p))
-                    .ok()
-                    .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok());
-                Some(RecordingCameraMeta {
-                    path: camera_path.to_string_lossy().into_owned(),
-                    position: value
-                        .as_ref()
-                        .and_then(|v| v["position"].as_str())
-                        .unwrap_or("bottomRight")
-                        .to_owned(),
-                    shape: value
-                        .as_ref()
-                        .and_then(|v| v["shape"].as_str())
-                        .unwrap_or("round")
-                        .to_owned(),
-                    scale: value
-                        .as_ref()
-                        .and_then(|v| v["scale"].as_f64())
-                        .unwrap_or(1.0),
-                })
-            } else {
-                None
-            };
-            list.push(RecordingMeta {
-                path: p.to_string_lossy().into_owned(),
-                name: p
-                    .file_name()
-                    .map(|s| s.to_string_lossy().into_owned())
-                    .unwrap_or_default(),
-                duration,
-                thumb: if media_kind == "video" {
-                    thumb_path.to_string_lossy().into_owned()
-                } else {
-                    String::new()
-                },
-                modified,
-                created,
-                has_audio,
-                media_kind: media_kind.to_owned(),
-                camera,
-            });
-        }
-    }
-    list
+    recordings::list(state)
 }
 
 #[tauri::command]
@@ -293,12 +174,7 @@ pub(crate) fn save_project_file(path: String, content: String) -> Result<String,
     if let Some(parent) = out.parent() {
         let _ = std::fs::create_dir_all(parent);
     }
-    let tmp = out.with_extension("recordly.tmp");
-    std::fs::write(&tmp, content).map_err(|e| format!("写入项目文件失败：{e}"))?;
-    if out.exists() {
-        let _ = std::fs::remove_file(&out);
-    }
-    std::fs::rename(&tmp, &out).map_err(|e| format!("替换项目文件失败：{e}"))?;
+    save_atomically(&out, &content).map_err(|e| format!("保存项目文件失败：{e}"))?;
     Ok(out.to_string_lossy().into_owned())
 }
 
@@ -324,7 +200,7 @@ pub(crate) fn pick_project_save(default_name: Option<String>) -> Option<String> 
         .unwrap_or_else(|| "Untitled".to_owned());
     rfd::FileDialog::new()
         .set_directory(videos_dir().join("Projects"))
-        .set_file_name(&format!("{name}.recordly"))
+        .set_file_name(format!("{name}.recordly"))
         .add_filter("Recordly 项目", &["recordly"])
         .save_file()
         .map(|p| p.to_string_lossy().into_owned())

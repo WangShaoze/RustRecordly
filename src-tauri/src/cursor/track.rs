@@ -1,15 +1,17 @@
 // ---------------- 透明光标轨道合成 ----------------
 
-use super::effects::draw_click_effect_progress;
+mod encoder;
+mod frame;
+
+use self::encoder::{finish_encoder, spawn_cursor_encoder};
+use self::frame::TrackFrameRenderer;
 use super::meta::{load_meta, CursorMeta};
-use super::motion::{cursor_pose_at, CursorMotionCfg};
-use super::pixels::blit_sprite;
-use super::render::{parse_hex_rgb, CursorRenderConfig};
-use super::zoom::{zoom_state_at, ZoomItem};
+use super::render::CursorRenderConfig;
+use super::zoom::ZoomItem;
 use base64::Engine as _;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::Command;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -29,37 +31,164 @@ pub struct ExportClipSpan {
     pub timeline_offset: f64,
 }
 
-#[allow(clippy::too_many_arguments)]
-pub fn render_cursor_track(
-    ffmpeg: &Path,
-    output_mov: &Path,
-    clips: &[ExportClipSpan],
-    zooms: &[ZoomItem],
-    cfg: &CursorRenderConfig,
-    w: u32,
-    h: u32,
-    pad_x: i64,
-    pad_y: i64,
-    iw: i64,
-    ih: i64,
+#[derive(Clone, Copy)]
+struct Canvas {
+    width: u32,
+    height: u32,
+}
+
+#[derive(Clone, Copy)]
+struct Point {
+    x: f64,
+    y: f64,
+}
+
+pub struct CursorRenderRequest<'a> {
+    pub ffmpeg: &'a Path,
+    pub output_mov: &'a Path,
+    pub clips: &'a [ExportClipSpan],
+    pub zooms: &'a [ZoomItem],
+    pub cfg: &'a CursorRenderConfig,
+    pub canvas_width: u32,
+    pub canvas_height: u32,
+    pub pad_x: i64,
+    pub pad_y: i64,
+    pub source_width: i64,
+    pub source_height: i64,
+    pub fps: u32,
+    pub total: f64,
+    pub cache_dir: &'a Path,
+    pub progress_cb: &'a dyn Fn(f32),
+}
+
+struct CursorTrackRequest<'a> {
+    ffmpeg: &'a Path,
+    output_mov: &'a Path,
+    clips: &'a [ExportClipSpan],
+    zooms: &'a [ZoomItem],
+    cfg: &'a CursorRenderConfig,
+    canvas: Canvas,
+    pad: Point,
+    source_width: f64,
+    source_height: f64,
     fps: u32,
     total: f64,
-    cache_dir: &Path,
-    progress_cb: &dyn Fn(f32),
-) -> Result<Option<PathBuf>, String> {
-    if !cfg.enabled {
+    cache_dir: &'a Path,
+    progress_cb: &'a dyn Fn(f32),
+}
+
+struct OutputClick {
+    t: f64,
+    x: f64,
+    y: f64,
+}
+
+struct CursorSprite {
+    pixels: Vec<u8>,
+    width: u32,
+    height: u32,
+    ready: bool,
+}
+
+struct TrackContent {
+    metas: Vec<Option<CursorMeta>>,
+    clicks: Vec<OutputClick>,
+    sprite: CursorSprite,
+}
+
+pub fn render_cursor_track(request: &CursorRenderRequest<'_>) -> Result<Option<PathBuf>, String> {
+    let request = CursorTrackRequest {
+        ffmpeg: request.ffmpeg,
+        output_mov: request.output_mov,
+        clips: request.clips,
+        zooms: request.zooms,
+        cfg: request.cfg,
+        canvas: Canvas {
+            width: request.canvas_width,
+            height: request.canvas_height,
+        },
+        pad: Point {
+            x: request.pad_x as f64,
+            y: request.pad_y as f64,
+        },
+        source_width: request.source_width as f64,
+        source_height: request.source_height as f64,
+        fps: request.fps.clamp(1, 120),
+        total: request.total,
+        cache_dir: request.cache_dir,
+        progress_cb: request.progress_cb,
+    };
+    render_track_request(&request)
+}
+
+fn render_track_request(request: &CursorTrackRequest) -> Result<Option<PathBuf>, String> {
+    if !request.cfg.enabled {
         return Ok(None);
     }
-    if !cfg.show_cursor && (!cfg.click_play || cfg.click_effect == 0) {
+    if !request.cfg.show_cursor && (!request.cfg.click_play || request.cfg.click_effect == 0) {
         return Ok(None);
     }
-    let fps = fps.clamp(1, 120);
+    let Some(content) = prepare_track(request.clips, request.cfg, request.total)? else {
+        return Ok(None);
+    };
+    if let Some(parent) = request.output_mov.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    let _ = std::fs::create_dir_all(request.cache_dir);
+    let mut child = spawn_cursor_encoder(
+        request.ffmpeg,
+        request.output_mov,
+        request.canvas,
+        request.fps,
+    )?;
+    let mut stdin = child.stdin.take().ok_or("无法写入光标帧数据")?;
+    let stderr = child.stderr.take();
+    let renderer = TrackFrameRenderer::new(request, &content);
+    let total_frames = (request.total * request.fps as f64).round().max(1.0) as u64;
+    let write_result = renderer
+        .write_frames(&mut stdin, total_frames, request.progress_cb)
+        .and_then(|_| stdin.flush().map_err(|e| format!("刷新光标流失败：{e}")));
+    drop(stdin);
+    finish_encoder(child, stderr, write_result)?;
+    if !request.output_mov.exists() {
+        return Err("光标透明轨道未生成".to_owned());
+    }
+    let _ = request.cache_dir;
+    Ok(Some(request.output_mov.to_path_buf()))
+}
+
+fn prepare_track(
+    clips: &[ExportClipSpan],
+    cfg: &CursorRenderConfig,
+    total: f64,
+) -> Result<Option<TrackContent>, String> {
     // 载入每段素材的鼠标遥测，预计算片段源时间区间与点击的输出时间
     let metas: Vec<Option<CursorMeta>> = clips.iter().map(|c| load_meta(&c.path)).collect();
     let has_points = metas
         .iter()
         .any(|m| m.as_ref().map(|m| !m.points.is_empty()).unwrap_or(false));
-    let mut out_clicks: Vec<(f64, f64, f64)> = Vec::new(); // (t_out, x, y)
+    let clicks = collect_output_clicks(clips, &metas, cfg, total);
+    if !cfg.show_cursor && clicks.is_empty() {
+        return Ok(None);
+    }
+    if !has_points && clicks.is_empty() {
+        return Ok(None);
+    }
+    let sprite = decode_sprite(cfg)?;
+    Ok(Some(TrackContent {
+        metas,
+        clicks,
+        sprite,
+    }))
+}
+
+fn collect_output_clicks(
+    clips: &[ExportClipSpan],
+    metas: &[Option<CursorMeta>],
+    cfg: &CursorRenderConfig,
+    total: f64,
+) -> Vec<OutputClick> {
+    let mut out_clicks = Vec::new();
     if cfg.click_play && cfg.click_effect != 0 {
         for (i, c) in clips.iter().enumerate() {
             if let Some(Some(m)) = metas.get(i) {
@@ -70,202 +199,37 @@ pub fn render_cursor_track(
                     let speed = c.speed.max(0.05);
                     let t_out = c.timeline_offset + (cl.t - c.trim_start) / speed;
                     if t_out >= -0.01 && t_out <= total + 0.01 {
-                        out_clicks.push((t_out.max(0.0), cl.x, cl.y));
+                        out_clicks.push(OutputClick {
+                            t: t_out.max(0.0),
+                            x: cl.x,
+                            y: cl.y,
+                        });
                     }
                 }
             }
         }
-        out_clicks.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+        out_clicks.sort_by(|a, b| a.t.partial_cmp(&b.t).unwrap_or(std::cmp::Ordering::Equal));
     }
-    if !cfg.show_cursor && out_clicks.is_empty() {
-        return Ok(None);
-    }
-    if !has_points && out_clicks.is_empty() {
-        return Ok(None);
-    }
+    out_clicks
+}
 
-    let sprite: Vec<u8> = if cfg.sprite_b64.is_empty() {
+fn decode_sprite(cfg: &CursorRenderConfig) -> Result<CursorSprite, String> {
+    let pixels: Vec<u8> = if cfg.sprite_b64.is_empty() {
         Vec::new()
     } else {
         base64::engine::general_purpose::STANDARD
             .decode(&cfg.sprite_b64)
             .map_err(|e| format!("解码光标精灵图失败：{e}"))?
     };
-    let sprite_ok = cfg.sprite_w > 0
+    let ready = cfg.sprite_w > 0
         && cfg.sprite_h > 0
-        && sprite.len() == (cfg.sprite_w as usize) * (cfg.sprite_h as usize) * 4;
-
-    if let Some(parent) = output_mov.parent() {
-        let _ = std::fs::create_dir_all(parent);
-    }
-    let _ = std::fs::create_dir_all(cache_dir);
-    let mut cmd = Command::new(ffmpeg);
-    cmd.arg("-y")
-        .arg("-hide_banner")
-        .arg("-loglevel")
-        .arg("error")
-        .arg("-f")
-        .arg("rawvideo")
-        .arg("-pix_fmt")
-        .arg("argb")
-        .arg("-s")
-        .arg(format!("{w}x{h}"))
-        .arg("-r")
-        .arg(fps.to_string())
-        .arg("-i")
-        .arg("pipe:0")
-        .arg("-c:v")
-        .arg("qtrle")
-        .arg("-pix_fmt")
-        .arg("argb")
-        .arg(output_mov)
-        .stdin(Stdio::piped())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    no_window(&mut cmd);
-    let mut child = cmd
-        .spawn()
-        .map_err(|e| format!("启动光标合成进程失败：{e}"))?;
-    let mut stdin = child.stdin.take().ok_or("无法写入光标帧数据")?;
-    let stderr = child.stderr.take();
-
-    // 分段进度映射到 0..0.10（后续 ffmpeg 合成占主要进度）
-    let motion_cfg = CursorMotionCfg {
-        sway: cfg.sway,
-        idle_hide: cfg.idle_hide,
-        click_zoom: cfg.click_zoom,
-        click_zoom_strength: cfg.click_zoom_strength,
-        bounce_speed: cfg.bounce_speed,
-    };
-    let k = ih as f64 / 1080.0;
-    let cursor_px = (8.0 + cfg.size.clamp(0.0, 100.0) * 0.7) * k;
-    let base_r = (8.0 + cfg.effect_size.clamp(0.0, 100.0) * 0.9) * k;
-    let fx_alpha = (cfg.effect_opacity.clamp(0.0, 100.0) / 100.0) as f32 * 0.85;
-    let fx_rgb = parse_hex_rgb(&cfg.effect_color);
-    let fx_dur = 0.15 + (cfg.effect_duration.clamp(0.0, 100.0) / 100.0) * 1.85;
-    let total_frames = (total * fps as f64).round().max(1.0) as u64;
-    let iw_f = iw as f64;
-    let ih_f = ih as f64;
-    let pad_x_f = pad_x as f64;
-    let pad_y_f = pad_y as f64;
-
-    let mut frame = vec![0u8; (w as usize) * (h as usize) * 4];
-    let write_result: Result<(), String> = (|| {
-        for f_idx in 0..total_frames {
-            frame.fill(0);
-            let t_out = f_idx as f64 / fps as f64;
-            let zs = zoom_state_at(zooms, t_out, fps);
-            // 1. 点击特效（位置固定在点击处，仅随缩放平移变换映射到屏幕）
-            if !out_clicks.is_empty() {
-                let start_idx = out_clicks.partition_point(|c| c.0 < t_out - fx_dur);
-                for &(ct, cx, cy) in &out_clicks[start_idx..] {
-                    let dt = t_out - ct;
-                    if dt < 0.0 {
-                        continue;
-                    }
-                    if dt >= fx_dur {
-                        break;
-                    }
-                    let p = dt / fx_dur;
-                    let sx = zs.s * cx + zs.tx;
-                    let sy = zs.s * cy + zs.ty;
-                    let px = pad_x_f + sx * iw_f;
-                    let py = pad_y_f + sy * ih_f;
-                    draw_click_effect_progress(
-                        &mut frame,
-                        w,
-                        h,
-                        cfg.click_effect,
-                        px,
-                        py,
-                        base_r,
-                        p,
-                        fx_rgb,
-                        fx_alpha,
-                    );
-                }
-            }
-            // 2. 光标本体（轨迹平滑，点击时刻不变）
-            if cfg.show_cursor && sprite_ok {
-                // 找到 t_out 对应的时间轴片段与源时间
-                let mut found: Option<(usize, f64)> = None;
-                for (i, c) in clips.iter().enumerate() {
-                    let dur_out = (c.trim_end - c.trim_start).max(0.0) / c.speed.max(0.05);
-                    let end_t = c.timeline_offset + dur_out;
-                    if (t_out >= c.timeline_offset && t_out < end_t)
-                        || (i + 1 == clips.len() && t_out <= end_t + 0.001)
-                    {
-                        let local = (t_out - c.timeline_offset).max(0.0);
-                        let ts = c.trim_start + local * c.speed.max(0.05);
-                        if ts >= c.trim_start - 0.05 && ts <= c.trim_end + 0.05 {
-                            found = Some((i, ts));
-                        }
-                        break;
-                    }
-                }
-                if let Some((ci, ts)) = found {
-                    if let Some(Some(meta)) = metas.get(ci) {
-                        if let Some(pose) =
-                            cursor_pose_at(&meta.points, &meta.clicks, ts, &motion_cfg)
-                        {
-                            let sx = zs.s * pose.x + zs.tx;
-                            let sy = zs.s * pose.y + zs.ty;
-                            let px = pad_x_f + sx * iw_f;
-                            let py = pad_y_f + sy * ih_f;
-                            let side = cursor_px * pose.scale;
-                            let dx0 = px - cfg.hotspot_x * side;
-                            let dy0 = py - cfg.hotspot_y * side;
-                            blit_sprite(
-                                &mut frame,
-                                w,
-                                h,
-                                &sprite,
-                                cfg.sprite_w,
-                                cfg.sprite_h,
-                                dx0,
-                                dy0,
-                                side,
-                                side,
-                                pose.alpha as f32,
-                            );
-                        }
-                    }
-                }
-            }
-            stdin
-                .write_all(&frame)
-                .map_err(|e| format!("写入光标帧失败：{e}"))?;
-            if f_idx % (fps as u64 * 5).max(1) == 0 {
-                let frac = f_idx as f32 / total_frames as f32;
-                progress_cb(frac * 0.08);
-            }
-        }
-        stdin.flush().map_err(|e| format!("刷新光标流失败：{e}"))?;
-        drop(stdin);
-        Ok(())
-    })();
-
-    if let Some(se) = stderr {
-        let mut err_s = String::new();
-        let mut r = se;
-        let _ = std::io::Read::read_to_string(&mut r, &mut err_s);
-        let st = child.wait().map_err(|e| format!("等待光标合成失败：{e}"))?;
-        write_result?;
-        if !st.success() {
-            return Err(format!("光标透明轨道编码失败：{err_s}"));
-        }
-    } else {
-        let st = child.wait().map_err(|e| format!("等待光标合成失败：{e}"))?;
-        write_result?;
-        if !st.success() {
-            return Err("光标透明轨道编码失败".to_owned());
-        }
-    }
-    if !output_mov.exists() {
-        return Err("光标透明轨道未生成".to_owned());
-    }
-    let _ = cache_dir;
-    Ok(Some(output_mov.to_path_buf()))
+        && pixels.len() == (cfg.sprite_w as usize) * (cfg.sprite_h as usize) * 4;
+    Ok(CursorSprite {
+        pixels,
+        width: cfg.sprite_w,
+        height: cfg.sprite_h,
+        ready,
+    })
 }
 
 pub fn temp_cursor_track_path() -> PathBuf {

@@ -2,7 +2,8 @@
 import { ref, computed, watch, onMounted } from 'vue'
 import AppIcon from '../components/AppIcon.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
-import PagerBar from '../components/PagerBar.vue'
+import ProjectList from '../components/projects/ProjectList.vue'
+import RecordingList from '../components/projects/RecordingList.vue'
 import { usePagedList } from '../composables/usePagedList.js'
 import {
   recentProjects,
@@ -88,8 +89,8 @@ watch([keyword, projectType, projectSort], () => {
 })
 
 async function open(p) {
-  await openProject(p.id)
-  emit('navigate', 'editor')
+  const project = await openProject(p.id)
+  if (project) emit('navigate', 'editor')
 }
 
 onMounted(() => { void refreshProjects() })
@@ -149,10 +150,6 @@ watch(activeTab, () => {
   selectedRecordings.value = new Set()
 })
 
-function collectionName(id) {
-  return collections.value.find((c) => c.id === id)?.name || '未归档'
-}
-
 function createFrom(rec) {
   createProjectFromRecording(rec)
   emit('navigate', 'editor')
@@ -200,11 +197,11 @@ function askDeleteSelectedRecordings() {
   }
 }
 
-/** 项目中由录制派生的数量（这些会连带删除磁盘文件） */
+/** 会删除整个磁盘项目目录的录制工程数量 */
 const pendingPhysicalCount = computed(() => {
   const d = pendingDelete.value
   if (!d || d.kind !== 'project') return 0
-  return d.ids.filter((id) => id.startsWith('rec:')).length
+  return d.ids.filter((id) => id.startsWith('proj:')).length
 })
 
 const deleteMessage = computed(() => {
@@ -217,11 +214,11 @@ const deleteMessage = computed(() => {
     const physical = pendingPhysicalCount.value
     if (single) {
       return physical
-        ? `删除项目「${d.names[0]}」？\n该项目由录制文件生成，将同步删除对应的磁盘视频文件，此操作不可恢复。`
+        ? `删除项目「${d.names[0]}」？\n该项目由录制文件生成，将同步删除整个项目目录及全部素材，此操作不可恢复。`
         : `删除项目「${d.names[0]}」？\n仅移除项目记录，不会删除关联素材文件。`
     }
     return physical
-      ? `删除选中的 ${d.ids.length} 个项目？\n${preview}\n其中 ${physical} 个由录制生成，将同步删除磁盘视频文件，此操作不可恢复。`
+      ? `删除选中的 ${d.ids.length} 个项目？\n${preview}\n其中 ${physical} 个由录制生成，将同步删除整个项目目录及全部素材，此操作不可恢复。`
       : `删除选中的 ${d.ids.length} 个项目？\n${preview}\n仅移除项目记录，不会删除关联素材文件。`
   }
   return single
@@ -310,62 +307,20 @@ async function confirmDelete() {
           </div>
         </div>
 
-        <div v-if="projTotal === 0" class="empty">
-          <AppIcon name="folder" :size="26" />
-          <span>没有匹配的项目</span>
-          <em class="font-data">NO MATCHING PROJECT</em>
-        </div>
-        <div
-          v-for="p in projPaged"
-          :key="p.id"
-          class="row"
-          :class="{ selected: selectedProjects.has(p.id) }"
-          role="button"
-          tabindex="0"
-          @click="open(p)"
-          @keyup.enter="open(p)"
-        >
-          <span
-            class="row-check"
-            :class="{ on: selectedProjects.has(p.id) }"
-            title="选择项目"
-            @click.stop="toggleProject(p.id)"
-          >
-            <AppIcon v-if="selectedProjects.has(p.id)" name="check" :size="12" />
-          </span>
-          <span class="row-thumb" :style="{ background: p.hue }">
-            <span class="rt-play"><AppIcon name="play" :size="16" /></span>
-            <span class="rt-tag font-data">{{ p.tag }}</span>
-          </span>
-          <span class="row-info">
-            <span class="row-name ellipsis">{{ p.name }}</span>
-            <span class="row-meta font-data ellipsis">{{ p.meta }}</span>
-          </span>
-          <span class="row-side">
-            <span class="row-updated font-data">{{ p.updated }}</span>
-            <span class="row-open">打开 →</span>
-            <button class="row-del" title="删除项目" @click.stop="askDeleteProject(p)">
-              <AppIcon name="trash" :size="14" />
-            </button>
-          </span>
-        </div>
-
-        <PagerBar
+        <ProjectList
+          :projects="projPaged"
+          :selected-ids="selectedProjects"
           :total="projTotal"
           :page="projPage"
           :page-count="projPageCount"
           :page-size="projPageSize"
-          unit="个项目"
+          @open="open"
+          @toggle="toggleProject"
+          @delete="askDeleteProject"
           @update:page="projPage = $event"
           @update:page-size="projPageSize = $event"
+          @show-recordings="activeTab = 'recording'"
         />
-
-        <div class="foot-action">
-          <button class="btn btn-ghost btn-sm" @click="activeTab = 'recording'">
-            <AppIcon name="video" :size="15" /> 查看已有录制…
-          </button>
-          <span class="foot-note font-data">ProjectService::open_project</span>
-        </div>
       </section>
 
       <!-- 页签二：录制 -->
@@ -391,70 +346,21 @@ async function confirmDelete() {
           </div>
         </div>
 
-        <div v-if="recTotal === 0" class="empty">
-          <AppIcon name="record" :size="26" />
-          <span>还没有可导入的录制</span>
-          <em class="font-data">NO RECORDING AVAILABLE</em>
-        </div>
-        <div
-          v-for="r in recPaged"
-          :key="r.id"
-          class="row"
-          :class="{ processing: r.status === 'processing', selected: selectedRecordings.has(r.id) }"
-        >
-          <span
-            class="row-check"
-            :class="{ on: selectedRecordings.has(r.id) }"
-            title="选择录制"
-            @click="toggleRecording(r.id)"
-          >
-            <AppIcon v-if="selectedRecordings.has(r.id)" name="check" :size="12" />
-          </span>
-          <span class="row-thumb" :style="{ background: r.hue }">
-            <img v-if="r.thumb" :src="r.thumb" class="row-thumb-img" alt="" @error="$event.target.style.display = 'none'" />
-            <span v-else class="rt-play"><AppIcon name="play" :size="16" /></span>
-            <span class="rt-tag font-data">{{ r.kind === 'audio' ? 'WAV' : 'MP4' }}</span>
-          </span>
-          <span class="row-info">
-            <span class="row-name ellipsis">{{ r.name }}</span>
-            <span class="row-meta font-data ellipsis">
-              {{ r.status === 'processing' ? '正在探测媒体信息…' : `${r.meta} · ${r.size}` }}
-            </span>
-          </span>
-          <span class="row-side">
-            <span class="row-updated font-data">{{ collectionName(r.collectionId) }}</span>
-            <button
-              class="row-open as-btn"
-              :disabled="r.status === 'processing'"
-              @click="createFrom(r)"
-            >创建项目</button>
-            <button
-              class="row-del"
-              title="删除录制"
-              :disabled="r.status === 'processing'"
-              @click.stop="askDeleteRecording(r)"
-            >
-              <AppIcon name="trash" :size="14" />
-            </button>
-          </span>
-        </div>
-
-        <PagerBar
+        <RecordingList
+          :recordings="recPaged"
+          :selected-ids="selectedRecordings"
+          :collections="collections"
           :total="recTotal"
           :page="recPage"
           :page-count="recPageCount"
           :page-size="recPageSize"
-          unit="个录制"
+          @toggle="toggleRecording"
+          @create="createFrom"
+          @delete="askDeleteRecording"
           @update:page="recPage = $event"
           @update:page-size="recPageSize = $event"
+          @import-from-disk="pickFromDisk"
         />
-
-        <div class="foot-action">
-          <button class="btn btn-ghost btn-sm" @click="pickFromDisk">
-            <AppIcon name="video" :size="15" /> 从磁盘导入录制…
-          </button>
-          <span class="foot-note font-data">AssetService::import_asset</span>
-        </div>
       </section>
     </div>
 
@@ -545,74 +451,5 @@ async function confirmDelete() {
 
 /* 列表 */
 .list-section { display: flex; flex-direction: column; gap: 6px; }
-.row {
-  display: flex; align-items: center; gap: 12px;
-  width: 100%; padding: 9px 11px; text-align: left;
-  border-radius: var(--radius-md); border: 1px solid var(--border-color);
-  background: var(--surface-panel); transition: all var(--transition); cursor: pointer;
-}
-.row:hover { border-color: var(--color-indicator); background: var(--surface-hover); }
-.row:focus-visible { outline: 2px solid var(--color-selected); outline-offset: 1px; }
-.row.processing { opacity: .6; }
-.row.selected { border-color: var(--color-selected); background: var(--surface-active); }
-
-/* 勾选框 */
-.row-check {
-  width: 17px; height: 17px; border-radius: 4px; flex: 0 0 auto;
-  border: 1.5px solid var(--border-strong);
-  display: grid; place-items: center; color: #fff;
-  transition: all var(--transition);
-}
-.row-check:hover { border-color: var(--color-selected); }
-.row-check.on { background: var(--color-selected); border-color: var(--color-selected); }
-
-.row-thumb {
-  width: 58px; height: 36px; border-radius: 5px; flex: 0 0 auto;
-  position: relative; display: grid; place-items: center; overflow: hidden;
-}
-.row-thumb-img {
-  position: absolute; inset: 0; width: 100%; height: 100%; object-fit: cover;
-}
-.rt-play { color: rgba(255,255,255,.9); opacity: .85; }
-.rt-tag {
-  position: absolute; right: 3px; bottom: 2px;
-  font-size: 7px; color: #fff; background: rgba(0,0,0,.45);
-  padding: 0 3px; border-radius: 2px;
-}
-.row-info { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.row-name { font-size: 13px; font-weight: 600; color: var(--text-strong); }
-.row-meta { font-size: 10px; color: var(--text-muted); }
-.row-side { display: flex; align-items: center; gap: 12px; flex: 0 0 auto; }
-.row-updated { font-size: 10px; color: var(--text-muted); }
-.row-open { font-size: 11px; font-weight: 600; color: var(--color-selected); white-space: nowrap; }
-.row-open.as-btn {
-  padding: 5px 11px; border-radius: 6px;
-  background: var(--surface-panel-2); border: 1px solid var(--border-color);
-}
-button.row-open.as-btn:hover:not(:disabled) { background: var(--color-selected); color: #fff; border-color: var(--color-selected); }
-.row-open.as-btn:disabled { opacity: .5; cursor: not-allowed; }
-.row-del {
-  width: 26px; height: 26px; border-radius: 6px; flex: 0 0 auto;
-  display: grid; place-items: center; color: var(--text-muted);
-  opacity: .55; transition: all var(--transition);
-}
-.row:hover .row-del, .row-del:focus-visible { opacity: 1; }
-.row-del:hover { background: color-mix(in srgb, var(--color-danger) 14%, transparent); color: var(--color-danger); }
-.row-del:disabled { opacity: .3; cursor: not-allowed; }
 .delete-error { margin-top: 10px; font-size: 11px; color: var(--color-danger); }
-
-/* 空态 */
-.empty {
-  display: flex; flex-direction: column; align-items: center; gap: 6px;
-  padding: 44px 12px; color: var(--text-muted); font-size: 12px;
-}
-.empty em { font-size: 9px; opacity: .6; font-style: normal; }
-
-/* 底部动作 */
-.foot-action {
-  display: flex; align-items: center; justify-content: space-between; gap: 12px;
-  margin-top: 14px; padding-top: 14px; border-top: 1px solid var(--border-color);
-  flex-wrap: wrap;
-}
-.foot-note { font-size: 9px; color: var(--text-muted); }
 </style>

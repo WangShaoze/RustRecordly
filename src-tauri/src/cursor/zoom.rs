@@ -117,16 +117,33 @@ pub fn normalize_zooms(zooms: &[ZoomItem]) -> Vec<ZoomItem> {
     out
 }
 
+pub struct ZoomPanRequest<'a> {
+    pub input: &'a str,
+    pub output: &'a str,
+    pub zoom: &'a ZoomItem,
+    pub fps: u32,
+    pub width: i64,
+    pub height: i64,
+}
+
 /// 单个 zoompan 滤镜片段（含完整 ramp-in + ramp-out、焦点居中且不露黑边）
-pub fn zoompan_filter(input: &str, out: &str, z: &ZoomItem, fps: u32, iw: i64, ih: i64) -> String {
-    let amount = z.amount.clamp(1.01, 5.0);
+pub fn zoompan_filter(request: ZoomPanRequest<'_>) -> String {
+    let ZoomPanRequest {
+        input,
+        output,
+        zoom,
+        fps,
+        width,
+        height,
+    } = request;
+    let amount = zoom.amount.clamp(1.01, 5.0);
     let lo = 0.5 / amount;
     let hi = (1.0 - 0.5 / amount).max(lo);
-    let fx = z.focus_x.clamp(lo, hi);
-    let fy = z.focus_y.clamp(lo, hi);
-    let dur = (z.end - z.start).max(0.05);
-    let start_f = (z.start * fps as f64).round() as i64;
-    let end_f = (z.end * fps as f64).round() as i64;
+    let fx = zoom.focus_x.clamp(lo, hi);
+    let fy = zoom.focus_y.clamp(lo, hi);
+    let dur = (zoom.end - zoom.start).max(0.05);
+    let start_f = (zoom.start * fps as f64).round() as i64;
+    let end_f = (zoom.end * fps as f64).round() as i64;
     let ramp_f = (0.35f64.min(dur / 3.0).max(0.06) * fps as f64).max(1.0);
     let lin =
         format!("min(min(max((on-{start_f})/{ramp_f:.4},0),1),max(({end_f}-on)/{ramp_f:.4},0))");
@@ -134,7 +151,7 @@ pub fn zoompan_filter(input: &str, out: &str, z: &ZoomItem, fps: u32, iw: i64, i
     let uc = amount * fx - 0.5;
     let vc = amount * fy - 0.5;
     format!(
-        "{input}zoompan=z='{:.6}+{:.6}*{w_expr}':x='iw*{uc:.6}*{w_expr}/zoom':y='ih*{vc:.6}*{w_expr}/zoom':d=1:s={iw}x{ih}:fps={fps}{out}",
+        "{input}zoompan=z='{:.6}+{:.6}*{w_expr}':x='iw*{uc:.6}*{w_expr}/zoom':y='ih*{vc:.6}*{w_expr}/zoom':d=1:s={width}x{height}:fps={fps}{output}",
         1.0,
         amount - 1.0
     )

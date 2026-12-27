@@ -4,6 +4,9 @@
 //   * user32：原生窗口、分层窗口（UpdateLayeredWindow）、捕获排除
 //   * gdi32：32 位 DIB 画布
 //   * gdiplus：抗锯齿圆角、投影、矢量图标、文本
+//
+// 类型和结构体沿用 Win32 官方名称，确保 FFI 声明可与平台文档直接对照。
+#![allow(clippy::upper_case_acronyms)]
 
 use std::ffi::c_void;
 

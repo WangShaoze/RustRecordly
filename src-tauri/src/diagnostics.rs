@@ -97,91 +97,96 @@ pub(crate) struct RecordDiag {
     message: String,
 }
 
-#[tauri::command(async)]
-pub(crate) fn diagnose_recording(
-    app: AppHandle,
-    state: State<AppState>,
-    width: Option<u32>,
-    height: Option<u32>,
-    seconds: Option<u64>,
-) -> RecordDiag {
-    let secs = seconds.unwrap_or(3).clamp(1, 10);
-    let ff = state.ffmpeg.clone();
-    let fail = |msg: String, cmd: String| RecordDiag {
+struct DiagRun {
+    session: RecordingSession,
+    output: std::path::PathBuf,
+    command: String,
+    started: Instant,
+}
+
+fn diag_failure(message: String, command: String) -> RecordDiag {
+    RecordDiag {
         ok: false,
         exit_code: None,
         stderr: String::new(),
         bytes: 0,
         elapsed_ms: 0,
-        command: cmd,
-        message: msg,
-    };
+        command,
+        message,
+    }
+}
 
-    // 已有录制/倒计时在跑时不允许自检，否则会互相抢屏幕采集设备
+/// 自检会占用屏幕采集设备，开始前排挤掉待启动请求并拒绝并发录制。
+fn ensure_diag_available(state: &State<AppState>) -> Option<RecordDiag> {
     if state.recorder.lock().unwrap().is_some() {
-        return fail("当前正在录制，请先停止后再自检".to_owned(), String::new());
+        return Some(diag_failure(
+            "当前正在录制，请先停止后再自检".to_owned(),
+            String::new(),
+        ));
     }
-    {
-        let mut p = state.pending.lock().unwrap();
-        if let Some(ps) = p.as_mut() {
-            ps.cancelled = true;
-        }
-        *p = None;
+    let mut pending = state.pending.lock().unwrap();
+    if let Some(request) = pending.as_mut() {
+        request.cancelled = true;
     }
+    *pending = None;
+    None
+}
 
-    let (px, py, mw, mh) = primary_monitor_rect(&app);
-    let cfg = RecordConfig {
+fn diag_config(app: &AppHandle, width: Option<u32>, height: Option<u32>) -> RecordConfig {
+    let (origin_x, origin_y, monitor_width, monitor_height) = primary_monitor_rect(app);
+    RecordConfig {
         mode: RecordMode::Screen {
             x: 0,
             y: 0,
-            w: width.unwrap_or(mw).clamp(320, 7680),
-            h: height.unwrap_or(mh).clamp(240, 4320),
+            w: width.unwrap_or(monitor_width).clamp(320, 7680),
+            h: height.unwrap_or(monitor_height).clamp(240, 4320),
         },
-        origin_x: px,
-        origin_y: py,
+        origin_x,
+        origin_y,
         output_idx: 0,
         fps: 30,
         mic_device: None,
         system_audio_device: None,
         camera: None,
         crf: 28,
-    };
-    let out = cache_dir().join(format!(
-        "recordly-diag-{}.mp4",
-        chrono::Local::now().timestamp_millis()
-    ));
-    let cmdline = format!("{} {}", ff.display(), ffmpeg_args(&cfg, &out).join(" "));
+    }
+}
 
-    let t0 = Instant::now();
-    let started = RecordingSession::start(&ff, cfg, out.clone());
-    let session = match started {
-        Ok(s) => s,
-        Err(e) => {
-            boot_log(&format!("diag failed to start: {e}"));
-            return RecordDiag {
-                ok: false,
-                exit_code: None,
-                stderr: e.clone(),
-                bytes: 0,
-                elapsed_ms: t0.elapsed().as_millis() as u64,
-                command: cmdline,
-                message: format!(
-                    "自检未通过：录制进程没能启动。{e}\n\
+fn start_diag(
+    ffmpeg: &Path,
+    cfg: RecordConfig,
+    output: std::path::PathBuf,
+    command: String,
+) -> Result<DiagRun, RecordDiag> {
+    let started = Instant::now();
+    match RecordingSession::start(ffmpeg, cfg, output.clone()) {
+        Ok(session) => Ok(DiagRun {
+            session,
+            output,
+            command,
+            started,
+        }),
+        Err(error) => {
+            boot_log(&format!("diag failed to start: {error}"));
+            let mut diag = diag_failure(
+                format!(
+                    "自检未通过：录制进程没能启动。{error}\n\
                      常见原因：屏幕采集设备被其他录屏程序占用，或系统策略暂时阻止启动外部进程。"
                 ),
-            };
+                command,
+            );
+            diag.stderr = error;
+            diag.elapsed_ms = started.elapsed().as_millis() as u64;
+            Err(diag)
         }
-    };
+    }
+}
 
-    // 录一小段就收尾，验证「抓屏 → 编码 → 封装」整条链路
-    std::thread::sleep(Duration::from_secs(secs));
-    let elapsed_ms = t0.elapsed().as_millis() as u64;
-    let finished = session.finish(&ff);
-
-    match finished {
+fn finish_diag(run: DiagRun, ffmpeg: &Path) -> RecordDiag {
+    let elapsed_ms = run.started.elapsed().as_millis() as u64;
+    match run.session.finish(ffmpeg) {
         Ok(path) => {
-            // **先量大小再删文件**：之前把 remove 放在前面，结果永远量到 0 字节，
-            // 自检形同虚设（明明录出了画面，却报「没有产出任何画面数据」）。
+            // 先量大小再删文件，避免把成功录制误报为零字节。
             let bytes = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
             let _ = std::fs::remove_file(&path);
             let _ = std::fs::remove_file(cursor::cursor_meta_path(&path));
@@ -192,34 +197,62 @@ pub(crate) fn diagnose_recording(
                 stderr: String::new(),
                 bytes,
                 elapsed_ms,
-                command: cmdline,
+                command: run.command,
                 message: if ok {
                     format!(
-                        "自检通过：{}ms 内完成抓屏与封装，产出 {} 字节可播放视频，录制链路正常。",
-                        elapsed_ms, bytes
+                        "自检通过：{elapsed_ms}ms 内完成抓屏与封装，产出 {bytes} 字节可播放视频，录制链路正常。"
                     )
                 } else {
-                    format!(
-                        "自检未通过：录制跑完了但没有产出任何画面数据（{}ms）。",
-                        elapsed_ms
-                    )
+                    format!("自检未通过：录制跑完了但没有产出任何画面数据（{elapsed_ms}ms）。")
                 },
             }
         }
-        Err(e) => {
-            boot_log(&format!("diag finish failed: {e}"));
-            let _ = std::fs::remove_file(&out);
+        Err(error) => {
+            boot_log(&format!("diag finish failed: {error}"));
+            let _ = std::fs::remove_file(&run.output);
             RecordDiag {
                 ok: false,
                 exit_code: None,
-                stderr: e.clone(),
+                stderr: error.clone(),
                 bytes: 0,
                 elapsed_ms,
-                command: cmdline,
-                message: format!("自检未通过：{e}"),
+                command: run.command,
+                message: format!("自检未通过：{error}"),
             }
         }
     }
+}
+
+#[tauri::command(async)]
+pub(crate) fn diagnose_recording(
+    app: AppHandle,
+    state: State<AppState>,
+    width: Option<u32>,
+    height: Option<u32>,
+    seconds: Option<u64>,
+) -> RecordDiag {
+    if let Some(diag) = ensure_diag_available(&state) {
+        return diag;
+    }
+    let ffmpeg = state.ffmpeg.clone();
+    let cfg = diag_config(&app, width, height);
+    let output = cache_dir().join(format!(
+        "recordly-diag-{}.mp4",
+        chrono::Local::now().timestamp_millis()
+    ));
+    let command = format!(
+        "{} {}",
+        ffmpeg.display(),
+        ffmpeg_args(&cfg, &output).join(" ")
+    );
+    let run = match start_diag(&ffmpeg, cfg, output, command) {
+        Ok(run) => run,
+        Err(diag) => return diag,
+    };
+
+    // 录一小段就收尾，验证「抓屏 → 编码 → 封装」整条链路。
+    std::thread::sleep(Duration::from_secs(seconds.unwrap_or(3).clamp(1, 10)));
+    finish_diag(run, &ffmpeg)
 }
 
 /// 启动自检：设置环境变量 `RECORDLY_SELFTEST=1` 后，进程起来即跑一次录制自检。

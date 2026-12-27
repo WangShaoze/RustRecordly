@@ -1,0 +1,167 @@
+import { ref } from 'vue'
+import { invoke, listen, isTauri } from '../../api'
+import { prepareOverlays, zoomItemsForExport } from '../overlays'
+import { cursorItemsForExport } from '../cursor'
+import {
+  clips, mediaTracks, mediaClips, timelineDirty, mediaClipStart,
+} from './timeline.js'
+import { syncLinkedMedia } from './media.js'
+
+const RESOLUTIONS = {
+  HD: { w: 1280, h: 720 },
+  FHD: { w: 1920, h: 1080 },
+  QHD: { w: 2560, h: 1440 },
+  '4K': { w: 3840, h: 2160 },
+}
+
+export const exportState = ref('idle') // idle | running | done
+export const exportProgress = ref(0)
+export const exportedPath = ref('')
+
+let progressBound = false
+
+async function bindProgress() {
+  if (progressBound || !isTauri) return
+  progressBound = true
+  await listen('export-progress', (event) => {
+    exportProgress.value = event.payload
+  })
+}
+
+function validateExportReady() {
+  if (!clips.value.length) return { ok: false, error: '时间轴为空，请先添加素材' }
+  if (exportState.value === 'running') return { ok: false, error: '导出进行中' }
+  if (clips.value.some((clip) => !clip.duration)) {
+    return { ok: false, error: '正在读取视频信息，请稍候再导出' }
+  }
+  return null
+}
+
+async function chooseExportOutput(cfg) {
+  let outputPath = await invoke('pick_save_mp4')
+  if (!outputPath) return null
+  // GIF 导出修正扩展名（保存对话框默认给 mp4）。
+  const isGif = cfg.fmt === 'GIF'
+  if (isGif && !/\.gif$/i.test(outputPath)) {
+    outputPath = outputPath.replace(/\.[^.\\/]+$/, '') + '.gif'
+  }
+  return { outputPath, isGif }
+}
+
+function resolveExportDimensions(cfg) {
+  if (cfg.size && cfg.size.w && cfg.size.h) {
+    return {
+      width: Math.max(2, Math.round(cfg.size.w)),
+      height: Math.max(2, Math.round(cfg.size.h)),
+    }
+  }
+  if (cfg.advRes === 'custom') {
+    return {
+      width: Math.max(2, Number(cfg.customW) || 1920),
+      height: Math.max(2, Number(cfg.customH) || 1080),
+    }
+  }
+  if (cfg.resolutionId && RESOLUTIONS[cfg.resolutionId]) {
+    const preset = RESOLUTIONS[cfg.resolutionId]
+    return { width: preset.w, height: preset.h }
+  }
+  const firstClip = clips.value[0]
+  return { width: firstClip.width || 1920, height: firstClip.height || 1080 }
+}
+
+function beginExport() {
+  exportState.value = 'running'
+  exportProgress.value = 0
+  exportedPath.value = ''
+}
+
+async function prepareOverlayItems(width, height, fps) {
+  try {
+    return await prepareOverlays(width, height, fps)
+  } catch (error) {
+    console.warn('[export] overlay prepare failed', error)
+    return []
+  }
+}
+
+function mediaClipsForExport() {
+  return mediaClips.value.map((clip) => {
+    const track = mediaTracks.value.find((item) => item.id === clip.trackId)
+    return {
+      id: clip.id, path: clip.path, kind: clip.kind,
+      trim_start: clip.trimStart, trim_end: clip.trimEnd, speed: clip.speed,
+      timeline_start: mediaClipStart(clip), position: clip.position || 'bottomRight',
+      shape: clip.shape || 'round', scale: clip.scale || 1,
+      muted: !!clip.muted || !!track?.muted, volume: clip.volume ?? 1,
+      visible: track?.visible !== false,
+    }
+  })
+}
+
+function screenClipsForExport() {
+  return clips.value.map((clip) => ({
+    id: clip.id, path: clip.path, name: clip.name, duration: clip.duration,
+    trim_start: clip.trimStart, trim_end: clip.trimEnd,
+    speed: clip.speed, muted: clip.muted, volume: clip.volume ?? 1,
+  }))
+}
+
+async function prepareExportPayload(cfg, dimensions, output) {
+  const { width, height } = dimensions
+  const fps = cfg.fps || 30
+  // 字幕和标注先渲染为 PNG，再交给后端合成；准备失败不阻断视频导出。
+  const overlays = await prepareOverlayItems(width, height, fps)
+  const zooms = zoomItemsForExport()
+  syncLinkedMedia()
+  const media_clips = mediaClipsForExport()
+  return {
+    clips: screenClipsForExport(),
+    settings: {
+      width, height, fps,
+      format: output.isGif ? 'gif' : 'mp4',
+      background: cfg.background || '#dbe7ff',
+      padding: cfg.padding || 0,
+      blur: cfg.blur || 0,
+      shadow: !!cfg.shadow,
+      shadow_depth: cfg.shadow ? 14 : 0,
+      corner_radius: cfg.cornerRadius || 0,
+      background_image: cfg.backgroundImage || null,
+      overlays, zooms,
+      cursor: cursorItemsForExport(),
+      media_clips,
+      output_path: output.outputPath,
+    },
+  }
+}
+
+async function invokeExport(payload) {
+  return invoke('export_video', payload).catch((error) => ({
+    ok: false,
+    error: String(error),
+  }))
+}
+
+function completeExport(result, outputPath) {
+  exportState.value = result && result.ok ? 'done' : 'idle'
+  if (result && result.ok) {
+    exportProgress.value = 100
+    exportedPath.value = result.path || outputPath
+    timelineDirty.value = false
+    return { ok: true, path: exportedPath.value }
+  }
+  return { ok: false, error: (result && result.error) || '未知错误' }
+}
+
+/** 真实导出：选择落盘位置后，交给后端 ffmpeg 合成。 */
+export async function startExport(cfg) {
+  const validationError = validateExportReady()
+  if (validationError) return validationError
+  await bindProgress()
+  const output = await chooseExportOutput(cfg)
+  if (!output) return { ok: false, cancelled: true }
+  const dimensions = resolveExportDimensions(cfg)
+  beginExport()
+  const payload = await prepareExportPayload(cfg, dimensions, output)
+  const result = await invokeExport(payload)
+  return completeExport(result, output.outputPath)
+}
