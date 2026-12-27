@@ -1,7 +1,7 @@
 use super::process::{AudioRecorder, Recorder};
 use super::segments::{
-    camera_segment_path, finalize_audio_track, finalize_camera_track, finalize_video_track,
-    media_segment_path, remove_paths, segment_path,
+    align_audio_segments, align_camera_segments, camera_segment_path, finalize_audio_track,
+    finalize_camera_track, finalize_video_track, media_segment_path, remove_paths, segment_path,
 };
 use super::{
     audio_output_path, camera_meta_path, camera_output_path, project_file_path, RecordConfig,
@@ -11,6 +11,7 @@ use crate::cursor;
 use crate::process::boot_log;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 /// 一条独立音频轨（麦克风 / 系统声音）：独立进程、独立文件、独立分段。
 /// 项目里保留为独立素材，编辑器可分别调音量/静音/裁剪。
@@ -21,6 +22,8 @@ struct AudioTrack {
     /// 最终文件，如 dir/mic.m4a
     path: PathBuf,
     segments: Vec<PathBuf>,
+    /// 每个分段首包音频落盘时间，与屏幕分段一一对应
+    starts: Vec<SystemTime>,
     active: Option<AudioRecorder>,
 }
 
@@ -33,6 +36,8 @@ pub(crate) struct RecordingSession {
     audio_tracks: Vec<AudioTrack>,
     segments: Vec<PathBuf>,
     camera_segments: Vec<PathBuf>,
+    segment_starts: Vec<SystemTime>,
+    camera_segment_starts: Vec<SystemTime>,
     clock: cursor::SessionClock,
     sampler: Option<cursor::SamplerHandle>,
     cfg: RecordConfig,
@@ -81,6 +86,8 @@ impl RecordingSession {
             audio_tracks,
             segments: Vec::new(),
             camera_segments: Vec::new(),
+            segment_starts: Vec::new(),
+            camera_segment_starts: Vec::new(),
             clock,
             sampler: Some(sampler),
             cfg,
@@ -101,9 +108,13 @@ impl RecordingSession {
             .take()
             .ok_or_else(|| "当前没有进行中的录制".to_owned())?;
         stop_active_audio(&mut self.audio_tracks);
+        if let Some(camera) = self.camera_active.as_ref() {
+            self.camera_segment_starts.push(camera.started_at());
+        }
         let camera_error = stop_camera(&mut self.camera_active, &mut self.camera_segments)
             .err()
             .map(|error| format!("摄像头分段收尾失败：{error}"));
+        self.segment_starts.push(recorder.started_at());
         let result = stop_screen(recorder, &mut self.segments);
         self.clock.pause();
         combine_stop_errors(result, camera_error)
@@ -155,13 +166,19 @@ impl RecordingSession {
         let mut tracks = std::mem::take(&mut self.audio_tracks);
         stop_active_audio(&mut tracks);
         let mut camera_segments = std::mem::take(&mut self.camera_segments);
+        if let Some(camera) = self.camera_active.as_ref() {
+            self.camera_segment_starts.push(camera.started_at());
+        }
         let camera_error = stop_camera(&mut self.camera_active, &mut camera_segments)
             .err()
             .map(|error| format!("摄像头录制收尾失败：{error}"));
         let mut segments = std::mem::take(&mut self.segments);
         if let Some(recorder) = self.active.take() {
+            self.segment_starts.push(recorder.started_at());
             stop_screen(recorder, &mut segments)?;
         }
+        let segment_starts = std::mem::take(&mut self.segment_starts);
+        let camera_segment_starts = std::mem::take(&mut self.camera_segment_starts);
         if let Some(error) = camera_error {
             return Err(error);
         }
@@ -169,8 +186,13 @@ impl RecordingSession {
             return Err("录制会话没有生成任何分段".to_owned());
         }
         finalize_screen(ffmpeg, &segments, &self.output)?;
-        let camera_file = self.finalize_camera(ffmpeg, &camera_segments)?;
-        let audio_files = finalize_audio_tracks(ffmpeg, &mut tracks);
+        let camera_file = self.finalize_camera(
+            ffmpeg,
+            &camera_segments,
+            &camera_segment_starts,
+            &segment_starts,
+        )?;
+        let audio_files = finalize_audio_tracks(ffmpeg, &mut tracks, &segment_starts);
         save_cursor_meta(&self.output, meta);
         self.write_project(camera_file.as_deref(), &audio_files, elapsed_ms)?;
         Ok(self.output)
@@ -180,9 +202,16 @@ impl RecordingSession {
         &self,
         ffmpeg: &Path,
         segments: &[PathBuf],
+        starts: &[SystemTime],
+        screen_starts: &[SystemTime],
     ) -> Result<Option<PathBuf>, String> {
         match self.cfg.camera.as_ref() {
-            Some(camera) => finalize_camera_track(ffmpeg, segments, &self.output, camera).map(Some),
+            Some(camera) => {
+                let aligned = align_camera_segments(ffmpeg, segments, starts, screen_starts);
+                let result = finalize_camera_track(ffmpeg, &aligned, &self.output, camera);
+                remove_paths(segments);
+                result.map(Some)
+            }
             None => Ok(None),
         }
     }
@@ -277,6 +306,7 @@ fn start_audio_tracks(
                 device,
                 path,
                 segments: Vec::new(),
+                starts: vec![active.started_at()],
                 active: Some(active),
             }),
             Err(error) => {
@@ -298,7 +328,10 @@ fn restart_audio_tracks(
         let segment = media_segment_path(&tracks[track_index].path, index);
         let started = AudioRecorder::start(ffmpeg, &tracks[track_index].device, &segment);
         match started {
-            Ok(active) => tracks[track_index].active = Some(active),
+            Ok(active) => {
+                tracks[track_index].starts.push(active.started_at());
+                tracks[track_index].active = Some(active);
+            }
             Err(error) => {
                 rollback_audio(tracks);
                 return Err(error);
@@ -407,17 +440,22 @@ fn finalize_screen(ffmpeg: &Path, segments: &[PathBuf], output: &Path) -> Result
     Ok(())
 }
 
-fn finalize_audio_tracks(ffmpeg: &Path, tracks: &mut [AudioTrack]) -> Vec<(String, PathBuf)> {
+fn finalize_audio_tracks(
+    ffmpeg: &Path,
+    tracks: &mut [AudioTrack],
+    screen_starts: &[SystemTime],
+) -> Vec<(String, PathBuf)> {
     let mut audio_files = Vec::new();
     for track in tracks {
-        match finalize_audio_track(ffmpeg, &track.segments, &track.path) {
+        let aligned = align_audio_segments(ffmpeg, &track.segments, &track.starts, screen_starts);
+        match finalize_audio_track(ffmpeg, &aligned, &track.path) {
             Ok(()) => audio_files.push((track.kind.to_owned(), track.path.clone())),
             Err(error) => boot_log(&format!(
                 "audio track {} finalize failed: {error}",
                 track.kind
             )),
         }
-        for path in &track.segments {
+        for path in track.segments.iter().chain(aligned.iter()) {
             if path != &track.path {
                 let _ = std::fs::remove_file(path);
             }

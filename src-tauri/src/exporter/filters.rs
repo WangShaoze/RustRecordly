@@ -314,6 +314,32 @@ fn camera_y(media: &MediaClip, canvas: &Canvas, margin: i64) -> String {
     }
 }
 
+/// 圆形摄像头遮罩只与尺寸有关，生成一帧后循环复用，避免逐像素逐帧 geq。
+fn append_circle_camera(
+    graph: &mut FilterGraph,
+    input: usize,
+    media: &MediaClip,
+    placement: &CameraPlacement,
+    label: &str,
+    fps: u32,
+) {
+    let size = placement.height;
+    let raw = format!("[camera_raw{input}]");
+    let mask = format!("[camera_mask{input}]");
+    let speed = media.speed.clamp(0.1, 16.0);
+    graph.filters.push(format!(
+        "[{input}:v]fps={fps},{}scale={size}:{size},format=rgba,setpts=(PTS-STARTPTS)/{speed}+{:.6}/TB{raw}",
+        placement.crop,
+        media.timeline_start.max(0.0)
+    ));
+    let alpha = "if(lte((X-W/2)*(X-W/2)+(Y-H/2)*(Y-H/2),(W/2)*(W/2)),255,0)";
+    graph.filters.push(format!(
+        "color=c=white:s={size}x{size}:r={fps}:d={:.6},format=rgba,geq=r=255:g=255:b=255:a='{alpha}',loop=loop=-1:size=1:start=0,setpts=N/({fps}*TB){mask}",
+        1.0 / fps as f64
+    ));
+    graph.filters.push(format!("{raw}{mask}alphamerge{label}"));
+}
+
 fn append_cameras(graph: &mut FilterGraph, plan: &ExportPlan<'_>) {
     // 摄像头在 zoom 和场景背景之后叠加，因此尺寸/位置不受录屏缩放影响。
     let cameras = plan
@@ -325,17 +351,28 @@ fn append_cameras(graph: &mut FilterGraph, plan: &ExportPlan<'_>) {
         let media = indexed.clip;
         let placement = CameraPlacement::new(media, &plan.canvas);
         let camera_label = format!("[camera{camera_count}]");
-        let speed = media.speed.clamp(0.1, 16.0);
-        graph.filters.push(format!(
-            "[{}:v]fps={},{}scale=-2:{},{},setpts=(PTS-STARTPTS)/{}+{:.6}/TB{camera_label}",
-            indexed.input,
-            plan.canvas.fps,
-            placement.crop,
-            placement.height,
-            placement.shape,
-            speed,
-            media.timeline_start.max(0.0)
-        ));
+        if media.shape == "circle" {
+            append_circle_camera(
+                graph,
+                indexed.input,
+                media,
+                &placement,
+                &camera_label,
+                plan.canvas.fps,
+            );
+        } else {
+            let speed = media.speed.clamp(0.1, 16.0);
+            graph.filters.push(format!(
+                "[{}:v]fps={},{}scale=-2:{},{},setpts=(PTS-STARTPTS)/{}+{:.6}/TB{camera_label}",
+                indexed.input,
+                plan.canvas.fps,
+                placement.crop,
+                placement.height,
+                placement.shape,
+                speed,
+                media.timeline_start.max(0.0)
+            ));
+        }
         let output = format!("[camera_out{camera_count}]");
         let start = media.timeline_start.max(0.0);
         let end = start + media.output_duration();

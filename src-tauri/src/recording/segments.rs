@@ -1,8 +1,127 @@
 use super::{camera_meta_path, camera_output_path, CameraOverlay};
 use crate::paths::cache_dir;
-use crate::process::{last_error_line, no_window};
+use crate::process::{boot_log, last_error_line, no_window};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::time::SystemTime;
+
+/// 各采集进程启动有先后，文件却都从 0 开始，必须按首帧落盘时间对齐。
+/// 返回值 >0 表示该轨比屏幕晚开始，<0 表示比屏幕早开始。
+fn track_offset(track: SystemTime, screen: SystemTime) -> f64 {
+    match track.duration_since(screen) {
+        Ok(delta) => delta.as_secs_f64(),
+        Err(error) => -error.duration().as_secs_f64(),
+    }
+}
+
+fn timing_at(starts: &[SystemTime], index: usize) -> SystemTime {
+    starts.get(index).copied().unwrap_or(SystemTime::UNIX_EPOCH)
+}
+
+fn aligned_segment_path(segment: &Path, kind: &str) -> PathBuf {
+    let name = segment
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or("segment");
+    cache_dir().join(format!("aligned-{kind}-{}-{name}", std::process::id()))
+}
+
+/// 音频比屏幕早开始时裁掉头部，晚开始时前面补静音。
+pub(super) fn align_audio_segments(
+    ffmpeg: &Path,
+    segments: &[PathBuf],
+    starts: &[SystemTime],
+    screen_starts: &[SystemTime],
+) -> Vec<PathBuf> {
+    segments
+        .iter()
+        .enumerate()
+        .map(|(index, segment)| {
+            let offset = track_offset(timing_at(starts, index), timing_at(screen_starts, index));
+            align_audio_segment(ffmpeg, segment, offset)
+        })
+        .collect()
+}
+
+fn align_audio_segment(ffmpeg: &Path, segment: &Path, offset: f64) -> PathBuf {
+    if offset.abs() < 0.08 {
+        return segment.to_path_buf();
+    }
+    boot_log(&format!(
+        "align audio {} offset={offset:.3}s",
+        segment.display()
+    ));
+    let output = aligned_segment_path(segment, "audio");
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+    if offset < 0.0 {
+        cmd.arg("-ss").arg(format!("{:.3}", -offset));
+    }
+    cmd.arg("-i").arg(segment);
+    if offset > 0.0 {
+        cmd.arg("-af")
+            .arg(format!("adelay={}ms:all=1", (offset * 1000.0).round()));
+    }
+    cmd.args(["-vn", "-c:a", "aac", "-b:a", "128k", "-ar", "48000"])
+        .arg(&output)
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    no_window(&mut cmd);
+    match cmd.status() {
+        Ok(status) if status.success() && output.is_file() => output,
+        _ => segment.to_path_buf(),
+    }
+}
+
+/// 摄像头轨同样按首帧时间对齐；早开始裁头，晚开始补首帧。
+pub(super) fn align_camera_segments(
+    ffmpeg: &Path,
+    segments: &[PathBuf],
+    starts: &[SystemTime],
+    screen_starts: &[SystemTime],
+) -> Vec<PathBuf> {
+    segments
+        .iter()
+        .enumerate()
+        .map(|(index, segment)| {
+            let offset = track_offset(timing_at(starts, index), timing_at(screen_starts, index));
+            align_camera_segment(ffmpeg, segment, offset)
+        })
+        .collect()
+}
+
+fn align_camera_segment(ffmpeg: &Path, segment: &Path, offset: f64) -> PathBuf {
+    if offset.abs() < 0.08 {
+        return segment.to_path_buf();
+    }
+    boot_log(&format!(
+        "align camera {} offset={offset:.3}s",
+        segment.display()
+    ));
+    let output = aligned_segment_path(segment, "camera");
+    let mut cmd = Command::new(ffmpeg);
+    cmd.args(["-y", "-hide_banner", "-loglevel", "error"]);
+    if offset < 0.0 {
+        cmd.arg("-ss").arg(format!("{:.3}", -offset));
+    }
+    cmd.arg("-i").arg(segment);
+    if offset > 0.0 {
+        cmd.arg("-vf")
+            .arg(format!("tpad=start_mode=clone:start_duration={offset:.3}"));
+    }
+    cmd.args([
+        "-an", "-c:v", "libx264", "-preset", "veryfast", "-crf", "20",
+    ])
+    .args(["-pix_fmt", "yuv420p"])
+    .arg(&output)
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    no_window(&mut cmd);
+    match cmd.status() {
+        Ok(status) if status.success() && output.is_file() => output,
+        _ => segment.to_path_buf(),
+    }
+}
 
 /// 由「最终文件路径」派生的分段路径：dir/mic.m4a → dir/mic-part1.m4a
 pub(super) fn media_segment_path(final_path: &Path, index: usize) -> PathBuf {

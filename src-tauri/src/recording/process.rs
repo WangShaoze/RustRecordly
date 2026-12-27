@@ -6,7 +6,7 @@ use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 pub(super) struct Recorder {
     child: Child,
@@ -15,6 +15,8 @@ pub(super) struct Recorder {
     stderr: Arc<Mutex<String>>,
     /// 摄像头录制进程的预览帧读取线程（stdout 关闭后自行退出）
     reader: Option<std::thread::JoinHandle<()>>,
+    /// 首帧实际落盘时间，用于多轨音视频对齐
+    started_at: SystemTime,
 }
 
 /// 独立音频录制进程
@@ -22,6 +24,7 @@ pub(super) struct AudioRecorder {
     child: Child,
     path: PathBuf,
     stderr: Arc<Mutex<String>>,
+    started_at: SystemTime,
 }
 
 impl AudioRecorder {
@@ -49,12 +52,17 @@ impl AudioRecorder {
             let sink = Arc::clone(&stderr);
             std::thread::spawn(move || drain_stream(stream, sink));
         }
-        wait_until_alive(&mut child, &stderr)?;
+        let started_at = wait_until_alive(&mut child, &stderr, output)?;
         Ok(Self {
             child,
             path: output.to_path_buf(),
             stderr,
+            started_at,
         })
+    }
+
+    pub(super) fn started_at(&self) -> SystemTime {
+        self.started_at
     }
 
     /// 优雅停止（写 q 让 aac/m4a 写完索引），返回音频文件路径
@@ -80,7 +88,11 @@ impl AudioRecorder {
     }
 }
 
-fn wait_until_alive(child: &mut Child, stderr: &Arc<Mutex<String>>) -> Result<(), String> {
+fn wait_until_alive(
+    child: &mut Child,
+    stderr: &Arc<Mutex<String>>,
+    output: &Path,
+) -> Result<SystemTime, String> {
     // 设备被占用 / 不存在时 ffmpeg 会很快退出，这里等一下把真实原因带出来
     for _ in 0..10 {
         match child.try_wait() {
@@ -95,7 +107,17 @@ fn wait_until_alive(child: &mut Child, stderr: &Arc<Mutex<String>>) -> Result<()
             Err(e) => return Err(format!("等待音频采集进程失败：{e}")),
         }
     }
-    Ok(())
+    // 音频真正开始写数据的时间，是它与屏幕轨对齐的基准
+    for _ in 0..25 {
+        if std::fs::metadata(output)
+            .map(|m| m.len() > 0)
+            .unwrap_or(false)
+        {
+            return Ok(SystemTime::now());
+        }
+        std::thread::sleep(Duration::from_millis(60));
+    }
+    Ok(SystemTime::now())
 }
 
 /// ffmpeg 子进程的启动方式。
@@ -173,13 +195,18 @@ impl Recorder {
         };
         let stderr = Arc::new(Mutex::new(String::new()));
         let stderr_thread = spawn_stderr_reader(&mut child, &stderr);
-        wait_for_first_frame(&mut child, &request, &stderr, stderr_thread)?;
+        let started_at = wait_for_first_frame(&mut child, &request, &stderr, stderr_thread)?;
         Ok(Self {
             child,
             path: request.output.to_path_buf(),
             stderr,
             reader,
+            started_at,
         })
+    }
+
+    pub(super) fn started_at(&self) -> SystemTime {
+        self.started_at
     }
 
     pub(super) fn start(ffmpeg: &Path, output: &Path, cfg: &RecordConfig) -> Result<Self, String> {
@@ -322,7 +349,7 @@ fn wait_for_first_frame(
     request: &LaunchRequest<'_>,
     stderr: &Arc<Mutex<String>>,
     mut stderr_thread: Option<std::thread::JoinHandle<()>>,
-) -> Result<(), String> {
+) -> Result<SystemTime, String> {
     // 高分辨率下写第一帧可能要 1.5s，轮询输出文件而不是固定时间点误杀。
     let deadline = Instant::now() + Duration::from_secs(10);
     loop {
@@ -330,7 +357,7 @@ fn wait_for_first_frame(
             .map(|m| m.len() > 0)
             .unwrap_or(false)
         {
-            return Ok(());
+            return Ok(SystemTime::now());
         }
         if let Ok(Some(status)) = child.try_wait() {
             if let Some(thread) = stderr_thread.take() {

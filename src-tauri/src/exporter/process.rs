@@ -20,7 +20,13 @@ pub(super) fn base_command(ffmpeg: &Path) -> Command {
 }
 
 pub(super) fn configure_output(command: &mut Command, plan: &ExportPlan<'_>, graph: &FilterGraph) {
+    // 屏幕、摄像头、遮罩等独立分支并行处理，避免滤镜链默认单线程拖慢导出
+    let filter_threads = std::thread::available_parallelism()
+        .map(|count| count.get().min(8))
+        .unwrap_or(4);
     command
+        .arg("-filter_complex_threads")
+        .arg(filter_threads.to_string())
         .arg("-filter_complex")
         .arg(graph.filters.join(";"))
         .arg("-map")
