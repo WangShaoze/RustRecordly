@@ -1,6 +1,6 @@
 import { ref, computed, watch } from 'vue'
 import { invoke } from '../../api'
-import { selectedClipId, selectedClip } from '../../stores/editor.js'
+import { selectedClipId, selectedClip, selectedMediaClip } from '../../stores/editor.js'
 import { useInspectorSelection } from './inspectorSelection.js'
 import { useCaptionInspector } from './captionInspector.js'
 import { useZoomInspector } from './zoomInspector.js'
@@ -25,9 +25,15 @@ export function useEditorInspector(options) {
   const showInspector = computed(() => {
     if (!inspectorVisible.value) return false
     return selection.selectedOverlayKind.value === 'caption'
-      || selection.selectedOverlayKind.value === 'zoom' || !!selectedClipInfo.value
+      || selection.selectedOverlayKind.value === 'zoom'
+      || selection.selectedOverlayKind.value === 'annotation'
+      || !!selectedClipInfo.value
+      || !!selectedMediaClip.value
   })
-  watch(leftTab, (value) => { inspectorVisible.value = value === 'caption' || value === 'scene' })
+  // 切到字幕/场景面板时自动展开属性栏，其它页签不强制隐藏
+  watch(leftTab, (value) => {
+    if (value === 'caption' || value === 'scene') inspectorVisible.value = true
+  })
 
   async function onAnnotationImage(event, annotation) {
     const file = event.target.files?.[0]

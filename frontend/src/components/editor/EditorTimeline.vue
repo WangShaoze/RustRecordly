@@ -6,7 +6,7 @@ import { selectedOverlayId } from '../../stores/overlays.js'
 const props = defineProps({ controller: { type: Object, required: true } })
 const {
   zoom, rulerTicks, tickSize, tracks, trackVisible, trackLocked, toggleTrackMute,
-  selectedTrackId, selectTrack, addMediaTrack, removeMediaTrack, toggleMediaTrackFlag,
+  selectedTrackId, selectTrack, selectTrackItem, addMediaTrack, removeMediaTrack, toggleMediaTrackFlag,
   onTrimDragStart, playheadPct,
   selectedOverlay, timelineTotal, seekToTime, doSplit, doDelete, addZoomSegment,
   regenerateAutoZooms, doUndo, doRedo, selectClip, selectMediaClip, selectOverlay,
@@ -67,7 +67,7 @@ function seek(e) {
     <div class="timeline-body">
       <div class="track-labels">
         <div class="ruler-spacer font-data">轨道</div>
-        <div v-for="t in tracks" :key="t.id" class="track-label" :class="[t.kind, { 'track-selected': selectedTrackId === t.id }]" @click="selectTrack(t.id)">
+        <div v-for="t in tracks" :key="t.id" class="track-label" :class="[t.kind, { 'track-selected': selectedTrackId === t.id }]" @click="selectTrackItem(t)">
           <span class="track-color" :style="{ background: `var(--track-${t.kind === 'scene' || t.kind === 'zoom' ? 'effect' : t.kind})` }"></span>
           <span class="track-name">{{ t.name }}</span>
           <span class="track-toggles">

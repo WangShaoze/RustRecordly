@@ -77,11 +77,21 @@ function createTracks({ timelineTotal, timelineClips, fmtZoom }) {
 }
 
 export function useEditorTimeline(options) {
-  const { timelineTotal, selectClip, selectMediaClip } = options
+  const { timelineTotal, selectClip, selectMediaClip, selectOverlay } = options
   const { zoom, rulerTicks, tickSize } = createRuler(timelineTotal)
   const tracks = createTracks(options)
   const trackVisible = ref(true)
   const trackLocked = ref(false)
+
+  /** 点击轨道名：选中该轨道首个素材，属性栏展示对应参数 */
+  function selectTrackItem(track) {
+    selectTrack(track.id)
+    const first = track.clips && track.clips[0]
+    if (!first) return
+    if (track.kind === 'video') selectClip(first.id)
+    else if (track.kind === 'camera' || track.kind === 'audio') selectMediaClip(first.id)
+    else selectOverlay(first.id)
+  }
 
   function toggleTrackMute() {
     const allMuted = clips.value.length > 0 && clips.value.every((clip) => clip.muted)
@@ -116,7 +126,7 @@ export function useEditorTimeline(options) {
 
   return {
     zoom, rulerTicks, tickSize, tracks, trackVisible, trackLocked,
-    selectedTrackId, selectTrack, addMediaTrack, removeMediaTrack, toggleMediaTrackFlag,
+    selectedTrackId, selectTrack, selectTrackItem, addMediaTrack, removeMediaTrack, toggleMediaTrackFlag,
     toggleTrackMute, onTrimDragStart,
   }
 }

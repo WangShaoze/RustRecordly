@@ -76,7 +76,9 @@ const {
   selectedOverlay, showInspector, inspectorVisible, selectOverlay, selectClip, selectMediaClip,
   fmtZoom, addZoomSegment,
 } = inspector
-const timeline = useEditorTimeline({ timelineTotal, timelineClips, fmtZoom, selectClip, selectMediaClip })
+const timeline = useEditorTimeline({
+  timelineTotal, timelineClips, fmtZoom, selectClip, selectMediaClip, selectOverlay,
+})
 const autoZoom = useEditorAutoZoom(seekToTime, currentTime)
 const { totalClicksCount, regenerateAutoZooms, jumpToNextClick } = autoZoom
 const commands = useEditorCommands({ activeTimelineClip, currentTime, seekToTime, togglePlay, saveProject })

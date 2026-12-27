@@ -26,7 +26,9 @@ async function bindProgress() {
   if (progressBound || !isTauri) return
   progressBound = true
   await listen('export-progress', (event) => {
-    exportProgress.value = event.payload
+    // 后端发的是 0–1 的完成比例，界面按百分比显示
+    const percent = Number(event.payload) * 100
+    exportProgress.value = Math.min(100, Math.max(0, percent))
   })
 }
 
