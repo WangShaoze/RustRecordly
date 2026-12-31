@@ -1,11 +1,14 @@
+mod camera;
+mod camera_soft_blur;
 mod cursor;
 mod filters;
 mod pipeline;
 mod plan;
 mod process;
+mod scene;
 
 use crate::state::AppState;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
@@ -42,6 +45,47 @@ fn default_camera_scale() -> f64 {
     1.0
 }
 
+fn default_camera_radius() -> f64 {
+    0.14
+}
+
+fn default_camera_margin() -> f64 {
+    0.04
+}
+
+fn default_camera_frame_style() -> String {
+    "standard".to_owned()
+}
+
+fn default_soft_blur() -> f64 {
+    0.5
+}
+
+/// 阴影从布尔开关改成 0–1 强度后，旧工程里的 true/false 仍需能读入：
+/// true 视作原版默认强度，false 即关闭。
+fn deserialize_shadow<'de, D>(deserializer: D) -> Result<f64, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum ShadowValue {
+        Switch(bool),
+        Level(f64),
+    }
+
+    Ok(match ShadowValue::deserialize(deserializer)? {
+        ShadowValue::Switch(enabled) => {
+            if enabled {
+                0.5
+            } else {
+                0.0
+            }
+        }
+        ShadowValue::Level(level) => level.clamp(0.0, 1.0),
+    })
+}
+
 fn default_visible() -> bool {
     true
 }
@@ -62,6 +106,36 @@ pub(crate) struct MediaClip {
     pub(crate) shape: String,
     #[serde(default = "default_camera_scale")]
     pub(crate) scale: f64,
+    /// 自由定位中心点，按整幅画布归一化；缺省时沿用 position 九宫格锚点。
+    #[serde(default)]
+    pub(crate) x: Option<f64>,
+    #[serde(default)]
+    pub(crate) y: Option<f64>,
+    /// 画框占画布宽高的比例；缺省时按 scale 推导高度并保持源比例。
+    #[serde(default)]
+    pub(crate) box_width: Option<f64>,
+    #[serde(default)]
+    pub(crate) box_height: Option<f64>,
+    /// 圆角半径占画框短边的比例；圆形忽略该值。
+    #[serde(default = "default_camera_radius")]
+    pub(crate) corner_radius: f64,
+    /// 九宫格锚点到画布边缘的间距（占短边比例）。
+    #[serde(default = "default_camera_margin")]
+    pub(crate) margin: f64,
+    /// 摄像头画面样式：standard（原始）/ soft（玻璃边框）/ hidden（不显示）
+    #[serde(default = "default_camera_frame_style")]
+    pub(crate) frame_style: String,
+    /// 摄像头阴影强度 0–1，0 表示不画阴影；旧工程存的是布尔开关
+    #[serde(default, deserialize_with = "deserialize_shadow")]
+    pub(crate) shadow: f64,
+    /// 柔和模糊（frame_style = soft）的强度 0–1，控制羽化带宽度与模糊量
+    #[serde(default = "default_soft_blur")]
+    pub(crate) soft_blur: f64,
+    #[serde(default)]
+    pub(crate) mirror: bool,
+    /// 开启后摄像头随录屏一起缩放，合成顺序在 zoom 之前。
+    #[serde(default)]
+    pub(crate) follow_zoom: bool,
     #[serde(default)]
     pub(crate) muted: bool,
     #[serde(default = "default_volume")]

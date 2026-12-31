@@ -1,5 +1,5 @@
 use super::plan::{Canvas, ExportPlan};
-use super::{BlurRegion, Clip, ExportSettings, MediaClip};
+use super::{BlurRegion, Clip, ExportSettings};
 use crate::media::probe_has_audio;
 use std::path::Path;
 
@@ -7,7 +7,7 @@ pub(super) struct FilterGraph {
     pub(super) filters: Vec<String>,
     pub(super) composed: String,
     pub(super) audio_label: String,
-    needs_final_format: bool,
+    pub(super) needs_final_format: bool,
 }
 
 impl FilterGraph {
@@ -32,20 +32,28 @@ pub(super) fn build_base_graph(
     let audio_labels = push_screen_audio_filters(&mut graph, plan, clips, settings);
     connect_screen_tracks(&mut graph, clips.len(), audio_labels);
     mix_independent_audio(ffmpeg, &mut graph, plan, settings);
-    append_rounding(
-        &mut graph,
-        &plan.canvas,
-        settings.corner_radius,
-        plan.inputs.round_mask,
-    );
+    if plan.inputs.scene_background.is_none() {
+        append_rounding(
+            &mut graph,
+            &plan.canvas,
+            settings.corner_radius,
+            plan.inputs.round_mask,
+        );
+    }
+    // 跟随缩放的摄像头必须在 zoom 之前合成，才能和录屏一起放大/移动
+    super::camera::append_cameras(&mut graph, plan, true);
     append_zooms(&mut graph, plan);
-    append_background(
-        &mut graph,
-        &plan.canvas,
-        settings,
-        plan.inputs.background_image,
-    );
-    append_cameras(&mut graph, plan);
+    if let Some(scene_input) = plan.inputs.scene_background {
+        append_static_scene(&mut graph, plan, scene_input);
+    } else {
+        append_background(
+            &mut graph,
+            &plan.canvas,
+            settings,
+            plan.inputs.background_image,
+        );
+    }
+    super::camera::append_cameras(&mut graph, plan, false);
     append_blur_regions(&mut graph, &plan.canvas, &settings.blur_regions);
     append_overlays(&mut graph, plan);
     graph
@@ -150,6 +158,26 @@ fn mix_independent_audio(
     }
 }
 
+/// 静态背景/阴影作为底图，录屏只需一次 overlay，圆角再用预渲染四角图层补齐。
+fn append_static_scene(graph: &mut FilterGraph, plan: &ExportPlan<'_>, scene_input: usize) {
+    graph
+        .filters
+        .push(format!("[{scene_input}:v]format=rgba[scenebg]"));
+    graph.filters.push(format!(
+        "[scenebg]{}overlay={}:{}:shortest=1[scene]",
+        graph.composed, plan.canvas.pad_x, plan.canvas.pad_y
+    ));
+    graph.composed = "[scene]".to_owned();
+    if let Some(corners) = plan.inputs.corner_overlay {
+        graph.filters.push(format!(
+            "{}[{corners}:v]overlay=0:0[scene_rounded]",
+            graph.composed
+        ));
+        graph.composed = "[scene_rounded]".to_owned();
+    }
+    graph.needs_final_format = true;
+}
+
 fn append_rounding(
     graph: &mut FilterGraph,
     canvas: &Canvas,
@@ -161,7 +189,9 @@ fn append_rounding(
     }
     if let Some(input) = mask_input {
         // 圆角遮罩是静态图，预先渲染一次后循环复用，避免每帧执行数百万次 geq
-        graph.filters.push(format!("[{input}:v]format=rgba[mask]"));
+        graph
+            .filters
+            .push(format!("[{input}:v]format=rgba,alphaextract[mask]"));
     } else {
         let width = canvas.inner_width;
         let height = canvas.inner_height;
@@ -170,7 +200,7 @@ fn append_rounding(
             .min((height / 2) as u32)
             .max(1) as i64;
         graph.filters.push(format!(
-            "color=c=white:s={width}x{height}:r={}:d={:.3},format=rgba,geq=r=255:g=255:b=255:a='{}'[mask]",
+            "color=c=white:s={width}x{height}:r={}:d={:.3},format=rgba,geq=r=255:g=255:b=255:a='{}',alphaextract[mask]",
             canvas.fps,
             canvas.total,
             rounded_alpha(width, height, radius)
@@ -182,14 +212,15 @@ fn append_rounding(
     graph.composed = "[rounded]".to_owned();
 }
 
-/// 圆角 alpha 表达式：用平方距离代替 hypot，预渲染遮罩时也能更快
+/// 圆角 alpha 表达式：用平方距离代替 hypot，预渲染遮罩时也能更快。
+/// 角落分支必须显式乘 255，否则 lte 只返回 0/1，四角会变成透明方角。
 pub(super) fn rounded_alpha(width: i64, height: i64, radius: i64) -> String {
     let r2 = radius * radius;
     format!(
-        "255*if(lt(X,{radius})*lt(Y,{radius}),lte((X-{radius})*(X-{radius})+(Y-{radius})*(Y-{radius}),{r2}),\
-if(gt(X,{width}-{radius})*lt(Y,{radius}),lte((X-({width}-{radius}))*(X-({width}-{radius}))+(Y-{radius})*(Y-{radius}),{r2}),\
-if(lt(X,{radius})*gt(Y,{height}-{radius}),lte((X-{radius})*(X-{radius})+(Y-({height}-{radius}))*(Y-({height}-{radius})),{r2}),\
-if(gt(X,{width}-{radius})*gt(Y,{height}-{radius}),lte((X-({width}-{radius}))*(X-({width}-{radius}))+(Y-({height}-{radius}))*(Y-({height}-{radius})),{r2}),255))))"
+        "if(lt(X,{radius})*lt(Y,{radius}),255*lte((X-{radius})*(X-{radius})+(Y-{radius})*(Y-{radius}),{r2}),\
+if(gt(X,{width}-{radius})*lt(Y,{radius}),255*lte((X-({width}-{radius}))*(X-({width}-{radius}))+(Y-{radius})*(Y-{radius}),{r2}),\
+if(lt(X,{radius})*gt(Y,{height}-{radius}),255*lte((X-{radius})*(X-{radius})+(Y-({height}-{radius}))*(Y-({height}-{radius})),{r2}),\
+if(gt(X,{width}-{radius})*gt(Y,{height}-{radius}),255*lte((X-({width}-{radius}))*(X-({width}-{radius}))+(Y-({height}-{radius}))*(Y-({height}-{radius})),{r2}),255))))"
     )
 }
 
@@ -260,129 +291,6 @@ fn background_filter(canvas: &Canvas, background_image: Option<usize>) -> String
         "color=c={}:s={width}x{height}:r={fps}:d={total:.3}[bg]",
         canvas.background
     )
-}
-
-struct CameraPlacement {
-    x: String,
-    y: String,
-    height: i64,
-    crop: &'static str,
-    shape: String,
-}
-
-impl CameraPlacement {
-    fn new(media: &MediaClip, canvas: &Canvas) -> Self {
-        let scale = media.scale.clamp(0.2, 3.0);
-        let height = even((canvas.inner_height as f64 * 0.28 * scale).round() as i64)
-            .clamp(32, canvas.inner_height - 16);
-        let margin = (canvas.inner_height as f64 * 0.06).round() as i64;
-        let x = camera_x(media, canvas, margin);
-        let y = camera_y(media, canvas, margin);
-        let crop = if media.shape == "circle" {
-            "crop='min(iw,ih)':'min(ih,iw)',"
-        } else {
-            ""
-        };
-        let shape = camera_shape_filter(&media.shape, (height as f64 * 0.14) as i64);
-        Self {
-            x,
-            y,
-            height,
-            crop,
-            shape,
-        }
-    }
-}
-
-fn camera_x(media: &MediaClip, canvas: &Canvas, margin: i64) -> String {
-    if media.position.ends_with("Left") {
-        (canvas.pad_x + margin).to_string()
-    } else if media.position.ends_with("Right") {
-        format!("{}-w", canvas.pad_x + canvas.inner_width - margin)
-    } else {
-        format!("{}+({}-w)/2", canvas.pad_x, canvas.inner_width)
-    }
-}
-
-fn camera_y(media: &MediaClip, canvas: &Canvas, margin: i64) -> String {
-    if media.position.starts_with("top") {
-        (canvas.pad_y + margin).to_string()
-    } else if media.position.starts_with("bottom") {
-        format!("{}-h", canvas.pad_y + canvas.inner_height - margin)
-    } else {
-        format!("{}+({}-h)/2", canvas.pad_y, canvas.inner_height)
-    }
-}
-
-/// 圆形摄像头遮罩只与尺寸有关，生成一帧后循环复用，避免逐像素逐帧 geq。
-fn append_circle_camera(
-    graph: &mut FilterGraph,
-    input: usize,
-    media: &MediaClip,
-    placement: &CameraPlacement,
-    label: &str,
-    fps: u32,
-) {
-    let size = placement.height;
-    let raw = format!("[camera_raw{input}]");
-    let mask = format!("[camera_mask{input}]");
-    let speed = media.speed.clamp(0.1, 16.0);
-    graph.filters.push(format!(
-        "[{input}:v]fps={fps},{}scale={size}:{size},format=rgba,setpts=(PTS-STARTPTS)/{speed}+{:.6}/TB{raw}",
-        placement.crop,
-        media.timeline_start.max(0.0)
-    ));
-    let alpha = "if(lte((X-W/2)*(X-W/2)+(Y-H/2)*(Y-H/2),(W/2)*(W/2)),255,0)";
-    graph.filters.push(format!(
-        "color=c=white:s={size}x{size}:r={fps}:d={:.6},format=rgba,geq=r=255:g=255:b=255:a='{alpha}',loop=loop=-1:size=1:start=0,setpts=N/({fps}*TB){mask}",
-        1.0 / fps as f64
-    ));
-    graph.filters.push(format!("{raw}{mask}alphamerge{label}"));
-}
-
-fn append_cameras(graph: &mut FilterGraph, plan: &ExportPlan<'_>) {
-    // 摄像头在 zoom 和场景背景之后叠加，因此尺寸/位置不受录屏缩放影响。
-    let cameras = plan
-        .inputs
-        .media
-        .iter()
-        .filter(|indexed| indexed.clip.kind == "camera");
-    for (camera_count, indexed) in cameras.enumerate() {
-        let media = indexed.clip;
-        let placement = CameraPlacement::new(media, &plan.canvas);
-        let camera_label = format!("[camera{camera_count}]");
-        if media.shape == "circle" {
-            append_circle_camera(
-                graph,
-                indexed.input,
-                media,
-                &placement,
-                &camera_label,
-                plan.canvas.fps,
-            );
-        } else {
-            let speed = media.speed.clamp(0.1, 16.0);
-            graph.filters.push(format!(
-                "[{}:v]fps={},{}scale=-2:{},{},setpts=(PTS-STARTPTS)/{}+{:.6}/TB{camera_label}",
-                indexed.input,
-                plan.canvas.fps,
-                placement.crop,
-                placement.height,
-                placement.shape,
-                speed,
-                media.timeline_start.max(0.0)
-            ));
-        }
-        let output = format!("[camera_out{camera_count}]");
-        let start = media.timeline_start.max(0.0);
-        let end = start + media.output_duration();
-        graph.filters.push(format!(
-            "{}{camera_label}overlay={}:{}:eof_action=pass:enable='between(t\\,{start:.3}\\,{end:.3})'{output}",
-            graph.composed, placement.x, placement.y
-        ));
-        graph.composed = output;
-        graph.needs_final_format = true;
-    }
 }
 
 /// 隐私遮挡：裁出区域，做模糊/像素化/纯色处理后按时间贴回原位置。
@@ -501,22 +409,6 @@ fn atempo_volume(speed: f64, volume: f64) -> String {
         chain.push_str(&format!("volume={volume:.4},"));
     }
     chain
-}
-
-fn camera_shape_filter(shape: &str, radius: i64) -> String {
-    // 用平方距离比较代替 hypot，避免每帧对摄像头区域做 30 万次开方
-    let alpha = match shape {
-        "circle" => {
-            "if(lte((X-W/2)*(X-W/2)+(Y-H/2)*(Y-H/2),(min(W,H)/2)*(min(W,H)/2)),255,0)".to_owned()
-        }
-        "round" => {
-            let radius = radius.max(2);
-            let r2 = radius * radius;
-            format!("if(lt(X,{radius})*lt(Y,{radius}),lte((X-{radius})*(X-{radius})+(Y-{radius})*(Y-{radius}),{r2}),if(gt(X,W-{radius})*lt(Y,{radius}),lte((X-(W-{radius}))*(X-(W-{radius}))+(Y-{radius})*(Y-{radius}),{r2}),if(lt(X,{radius})*gt(Y,H-{radius}),lte((X-{radius})*(X-{radius})+(Y-(H-{radius}))*(Y-(H-{radius})),{r2}),if(gt(X,W-{radius})*gt(Y,H-{radius}),lte((X-(W-{radius}))*(X-(W-{radius}))+(Y-(H-{radius}))*(Y-(H-{radius})),{r2}),255))))")
-        }
-        _ => "255".to_owned(),
-    };
-    format!("format=rgba,geq=r='r(X,Y)':g='g(X,Y)':b='b(X,Y)':a='{alpha}'")
 }
 
 fn even(value: i64) -> i64 {

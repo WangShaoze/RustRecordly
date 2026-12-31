@@ -146,6 +146,19 @@ export function serializeTimeline() {
   }))
 }
 
+/** 摄像头阴影强度 0–1；旧工程把它存成布尔开关，true 按原版默认强度处理 */
+export function cameraShadowStrength(value) {
+  if (typeof value === 'boolean') return value ? 0.5 : 0
+  const level = Number(value)
+  return Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0
+}
+
+/** 摄像头柔和模糊强度 0–1，缺省 0.5 与原版默认观感一致 */
+export function cameraSoftBlur(value) {
+  const level = Number(value ?? 0.5)
+  return Number.isFinite(level) ? Math.min(1, Math.max(0, level)) : 0.5
+}
+
 export function serializeMediaTimeline(syncMedia) {
   syncMedia()
   return {
@@ -156,6 +169,12 @@ export function serializeMediaTimeline(syncMedia) {
       trimStart: clip.trimStart, trimEnd: clip.trimEnd, speed: clip.speed,
       timelineStart: mediaClipStart(clip), position: clip.position, shape: clip.shape,
       scale: clip.scale, muted: clip.muted, volume: clip.volume ?? 1,
+      x: clip.x ?? null, y: clip.y ?? null,
+      boxWidth: clip.boxWidth ?? null, boxHeight: clip.boxHeight ?? null,
+      cornerRadius: clip.cornerRadius ?? 0.14, margin: clip.margin ?? 0.04,
+      frameStyle: clip.frameStyle || 'standard',
+      shadow: cameraShadowStrength(clip.shadow), softBlur: cameraSoftBlur(clip.softBlur),
+      mirror: !!clip.mirror, followZoom: !!clip.followZoom,
       screenClipId: clip.screenClipId || null,
     })),
   }

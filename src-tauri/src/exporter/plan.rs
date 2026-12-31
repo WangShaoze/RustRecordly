@@ -71,6 +71,8 @@ pub(super) struct InputPlan<'a> {
     pub(super) overlays: Vec<IndexedOverlay<'a>>,
     pub(super) background_image: Option<usize>,
     pub(super) round_mask: Option<usize>,
+    pub(super) scene_background: Option<usize>,
+    pub(super) corner_overlay: Option<usize>,
     pub(super) next_input: usize,
 }
 
@@ -80,23 +82,41 @@ impl<'a> InputPlan<'a> {
         settings: &'a ExportSettings,
         is_gif: bool,
         has_round_mask: bool,
+        scene: Option<&super::scene::SceneAssets>,
     ) -> Self {
         let mut next_input = clips.len();
         let media = collect_media(settings, is_gif, &mut next_input);
         let overlays = collect_overlays(settings, &mut next_input);
-        let background_image = collect_background_image(settings, &mut next_input);
-        let round_mask = if has_round_mask {
+        let static_scene = scene.is_some();
+        let background_image = if static_scene {
+            None
+        } else {
+            collect_background_image(settings, &mut next_input)
+        };
+        let round_mask = if has_round_mask && !static_scene {
             let input = next_input;
             next_input += 1;
             Some(input)
         } else {
             None
         };
+        let scene_background = scene.map(|_| {
+            let input = next_input;
+            next_input += 1;
+            input
+        });
+        let corner_overlay = scene.and_then(|assets| assets.corners.as_ref()).map(|_| {
+            let input = next_input;
+            next_input += 1;
+            input
+        });
         Self {
             media,
             overlays,
             background_image,
             round_mask,
+            scene_background,
+            corner_overlay,
             next_input,
         }
     }
@@ -108,6 +128,8 @@ pub(super) struct ExportPlan<'a> {
     pub(super) output_temp: PathBuf,
     /// 预渲染的静态圆角遮罩 PNG（避免每帧执行 geq）
     pub(super) round_mask: Option<PathBuf>,
+    /// 静态背景、阴影与圆角图层，主导出时只做叠加
+    pub(super) scene: Option<super::scene::SceneAssets>,
     pub(super) canvas: Canvas,
     pub(super) inputs: InputPlan<'a>,
     pub(super) has_audio: Vec<bool>,
@@ -136,13 +158,21 @@ pub(super) fn prepare_export<'a>(
         .map(|clip| probe_has_audio(ffmpeg, Path::new(&clip.path)))
         .collect();
     let round_mask = prepare_round_mask(ffmpeg, &canvas, settings.corner_radius);
-    let inputs = InputPlan::new(clips, settings, canvas.is_gif, round_mask.is_some());
+    let scene = super::scene::prepare_scene(ffmpeg, &canvas, settings, round_mask.as_deref());
+    let inputs = InputPlan::new(
+        clips,
+        settings,
+        canvas.is_gif,
+        round_mask.is_some(),
+        scene.as_ref(),
+    );
     let zooms = crate::cursor::normalize_zooms(&settings.zooms);
     let output_temp = temp_output_path(&output);
     Ok(ExportPlan {
         output,
         output_temp,
         round_mask,
+        scene,
         canvas,
         inputs,
         has_audio,
@@ -161,7 +191,7 @@ fn prepare_round_mask(ffmpeg: &Path, canvas: &Canvas, corner_radius: u32) -> Opt
         .max(1) as i64;
     let dir = crate::paths::cache_dir();
     let path = dir.join(format!(
-        "round-mask-{}x{}-{radius}.png",
+        "round-mask-v3-{}x{}-{radius}.png",
         canvas.inner_width, canvas.inner_height
     ));
     if path.is_file() {
@@ -307,14 +337,44 @@ pub(super) fn append_inputs(
             command.arg("-loop").arg("1").arg("-i").arg(image);
         }
     }
-    if let Some(mask) = plan.round_mask.as_ref() {
+    if plan.inputs.round_mask.is_some() {
+        if let Some(mask) = plan.round_mask.as_ref() {
+            command
+                .arg("-loop")
+                .arg("1")
+                .arg("-framerate")
+                .arg(plan.canvas.fps.to_string())
+                .arg("-i")
+                .arg(mask);
+        }
+    }
+    append_scene_inputs(command, plan);
+}
+
+fn append_scene_inputs(command: &mut Command, plan: &ExportPlan<'_>) {
+    let Some(scene) = plan.scene.as_ref() else {
+        return;
+    };
+    if plan.inputs.scene_background.is_some() {
         command
             .arg("-loop")
             .arg("1")
             .arg("-framerate")
             .arg(plan.canvas.fps.to_string())
             .arg("-i")
-            .arg(mask);
+            .arg(&scene.background);
+    }
+    if plan.inputs.corner_overlay.is_none() {
+        return;
+    }
+    if let Some(corners) = scene.corners.as_ref() {
+        command
+            .arg("-loop")
+            .arg("1")
+            .arg("-framerate")
+            .arg(plan.canvas.fps.to_string())
+            .arg("-i")
+            .arg(corners);
     }
 }
 

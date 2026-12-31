@@ -3,6 +3,7 @@ import AppIcon from '../AppIcon.vue'
 import ScrubInput from '../ScrubInput.vue'
 import {
   selectedClip, trimClip, changeSpeed, changeVolume, outputDuration,
+  cameraShadowStrength, cameraSoftBlur,
 } from '../../stores/editor.js'
 import { removeOverlay } from '../../stores/overlays.js'
 import { fmtDuration } from '../../stores/assets.js'
@@ -26,8 +27,40 @@ const cameraPositions = [
 const cameraShapes = [
   { id: 'round', label: '圆角' }, { id: 'rect', label: '直角' }, { id: 'circle', label: '圆形' },
 ]
+const cameraModes = [
+  { id: 'standard', label: '标准' }, { id: 'soft', label: '柔和模糊' }, { id: 'hidden', label: '隐藏' },
+]
 function setCameraScale(clip, value) {
-  updateMediaClip(clip.id, { scale: Number(value) || 1 })
+  const next = Number(value) || 1
+  const previous = cameraNumber(clip.scale, 1) || 1
+  const patch = { scale: next }
+  // 画框一旦有显式宽高就会覆盖 scale，这里按同一比例同步宽高，“大小”滑杆才真正生效
+  const width = cameraNumber(clip.boxWidth, 0)
+  const height = cameraNumber(clip.boxHeight, 0)
+  if (width > 0) patch.boxWidth = Math.min(0.95, Math.max(0.05, width * next / previous))
+  if (height > 0) patch.boxHeight = Math.min(0.95, Math.max(0.05, height * next / previous))
+  updateMediaClip(clip.id, patch)
+}
+function cameraNumber(value, fallback) {
+  const number = Number(value)
+  return Number.isFinite(number) ? number : fallback
+}
+/** 九宫格锚点与自由坐标互斥：点锚点会清掉自由坐标 */
+function setCameraAnchor(clip, position) {
+  updateMediaClip(clip.id, { position, x: null, y: null })
+}
+function setCameraAxis(clip, axis, percent) {
+  const patch = { x: cameraNumber(clip.x, 0.5), y: cameraNumber(clip.y, 0.5) }
+  patch[axis] = Math.min(1, Math.max(0, Number(percent) / 100))
+  updateMediaClip(clip.id, patch)
+}
+function setCameraBox(clip, axis, percent) {
+  const patch = {
+    boxWidth: cameraNumber(clip.boxWidth, 0.18),
+    boxHeight: cameraNumber(clip.boxHeight, 0.26),
+  }
+  patch[axis] = Math.min(0.95, Math.max(0.05, Number(percent) / 100))
+  updateMediaClip(clip.id, patch)
 }
 </script>
 
@@ -183,13 +216,47 @@ function setCameraScale(clip, value) {
     </template>
 
     <template v-else-if="selectedMediaClip && selectedMediaClip.kind === 'camera'">
-      <div class="inspector-clipname font-data">摄像头画面（可在预览中直接拖动）</div>
+      <div class="inspector-clipname font-data">摄像头画面（可在预览中拖到场景任意位置）</div>
+      <div class="inspector-section">
+        <div class="insp-section-title">画面</div>
+        <div class="seg-row">
+          <button v-for="m in cameraModes" :key="m.id" class="mini-action"
+            :class="{ on: (selectedMediaClip.frameStyle || 'standard') === m.id }"
+            @click="updateMediaClip(selectedMediaClip.id, { frameStyle: m.id })">{{ m.label }}</button>
+        </div>
+      </div>
       <div class="inspector-section">
         <div class="insp-section-title">位置</div>
         <div class="pip-grid">
           <button v-for="p in cameraPositions" :key="p.id" class="pip-cell"
-            :class="{ active: (selectedMediaClip.position || 'bottomRight') === p.id }" :title="p.label"
-            @click="updateMediaClip(selectedMediaClip.id, { position: p.id })">{{ p.label }}</button>
+            :class="{ active: !(Number.isFinite(selectedMediaClip.x) && Number.isFinite(selectedMediaClip.y)) && (selectedMediaClip.position || 'bottomRight') === p.id }" :title="p.label"
+            @click="setCameraAnchor(selectedMediaClip, p.id)">{{ p.label }}</button>
+        </div>
+      </div>
+      <div class="inspector-section">
+        <div class="insp-section-title">自由位置
+          <span class="font-data">{{ Math.round(cameraNumber(selectedMediaClip.x, 0.5) * 100) }}% / {{ Math.round(cameraNumber(selectedMediaClip.y, 0.5) * 100) }}%</span>
+        </div>
+        <div class="scene-row"><span>水平</span>
+          <input type="range" min="0" max="100" :value="Math.round(cameraNumber(selectedMediaClip.x, 0.5) * 100)"
+            @input="setCameraAxis(selectedMediaClip, 'x', $event.target.value)" />
+        </div>
+        <div class="scene-row"><span>垂直</span>
+          <input type="range" min="0" max="100" :value="Math.round(cameraNumber(selectedMediaClip.y, 0.5) * 100)"
+            @input="setCameraAxis(selectedMediaClip, 'y', $event.target.value)" />
+        </div>
+      </div>
+      <div class="inspector-section">
+        <div class="insp-section-title">画框
+          <span class="font-data">{{ Math.round(cameraNumber(selectedMediaClip.boxWidth, 0.18) * 100) }} × {{ Math.round(cameraNumber(selectedMediaClip.boxHeight, 0.26) * 100) }}%</span>
+        </div>
+        <div class="scene-row"><span>宽度</span>
+          <input type="range" min="5" max="95" :value="Math.round(cameraNumber(selectedMediaClip.boxWidth, 0.18) * 100)"
+            @input="setCameraBox(selectedMediaClip, 'boxWidth', $event.target.value)" />
+        </div>
+        <div class="scene-row"><span>高度</span>
+          <input type="range" min="5" max="95" :value="Math.round(cameraNumber(selectedMediaClip.boxHeight, 0.26) * 100)"
+            @input="setCameraBox(selectedMediaClip, 'boxHeight', $event.target.value)" />
         </div>
       </div>
       <div class="inspector-section">
@@ -198,6 +265,31 @@ function setCameraScale(clip, value) {
           <button v-for="s in cameraShapes" :key="s.id" class="mini-action"
             :class="{ on: (selectedMediaClip.shape || 'round') === s.id }"
             @click="updateMediaClip(selectedMediaClip.id, { shape: s.id })">{{ s.label }}</button>
+        </div>
+      </div>
+      <div class="inspector-section">
+        <div class="insp-section-title">外观</div>
+        <div class="scene-row"><span>边距</span>
+          <input type="range" min="0" max="20" :value="Math.round(cameraNumber(selectedMediaClip.margin, 0.04) * 100)"
+            @input="updateMediaClip(selectedMediaClip.id, { margin: Number($event.target.value) / 100 })" />
+        </div>
+        <div class="scene-row"><span>圆角</span>
+          <input type="range" min="0" max="50" :value="Math.round(cameraNumber(selectedMediaClip.cornerRadius, 0.14) * 100)"
+            @input="updateMediaClip(selectedMediaClip.id, { cornerRadius: Number($event.target.value) / 100 })" />
+        </div>
+        <div class="scene-row"><span>阴影 {{ Math.round(cameraShadowStrength(selectedMediaClip.shadow) * 100) }}%</span>
+          <input type="range" min="0" max="100" :value="Math.round(cameraShadowStrength(selectedMediaClip.shadow) * 100)"
+            @input="updateMediaClip(selectedMediaClip.id, { shadow: Number($event.target.value) / 100 })" />
+        </div>
+        <div v-if="selectedMediaClip.frameStyle === 'soft'" class="scene-row"><span>柔糊强度 {{ Math.round(cameraSoftBlur(selectedMediaClip.softBlur) * 100) }}%</span>
+          <input type="range" min="0" max="100" :value="Math.round(cameraSoftBlur(selectedMediaClip.softBlur) * 100)"
+            @input="updateMediaClip(selectedMediaClip.id, { softBlur: Number($event.target.value) / 100 })" />
+        </div>
+        <div class="scene-row"><span>镜像</span>
+          <button class="adv-toggle mini" :class="{ on: !!selectedMediaClip.mirror }" @click="updateMediaClip(selectedMediaClip.id, { mirror: !selectedMediaClip.mirror })" role="switch" :aria-checked="!!selectedMediaClip.mirror"><span class="adv-track"><span class="adv-knob"></span></span></button>
+        </div>
+        <div class="scene-row"><span>随缩放变化</span>
+          <button class="adv-toggle mini" :class="{ on: !!selectedMediaClip.followZoom }" @click="updateMediaClip(selectedMediaClip.id, { followZoom: !selectedMediaClip.followZoom })" role="switch" :aria-checked="!!selectedMediaClip.followZoom"><span class="adv-track"><span class="adv-knob"></span></span></button>
         </div>
       </div>
       <div class="inspector-section">
@@ -292,6 +384,8 @@ function setCameraScale(clip, value) {
 .mini-action:hover:not(:disabled) { border-color: var(--color-indicator); color: var(--color-primary); }
 .mini-action.on { border-color: var(--color-indicator); color: var(--color-primary); background: var(--surface-active); }
 .inspector-empty { padding: 30px 15px; text-align: center; color: var(--text-muted); font-size: 11px; }
+/* 摄像头滑块与开关共用 scene-row：滑块占满剩余宽度，不挤压左侧标签 */
+.scene-row input[type='range'] { flex: 1 1 auto; min-width: 0; margin-left: 10px; height: 4px; accent-color: var(--color-selected); }
 .inspector-head-actions { display: flex; align-items: center; gap: 6px; }
 .inspector-hide { color: var(--text-muted); display: grid; place-items: center; padding: 2px; }
 .inspector-hide:hover { color: var(--color-primary); }

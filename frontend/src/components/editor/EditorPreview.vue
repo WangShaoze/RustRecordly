@@ -1,7 +1,7 @@
 <script setup>
 import { computed, ref, onBeforeUnmount } from 'vue'
 import AppIcon from '../AppIcon.vue'
-import { totalDurationLabel } from '../../stores/editor.js'
+import { totalDurationLabel, cameraShadowStrength, cameraSoftBlur } from '../../stores/editor.js'
 import { annotations, selectedOverlayId } from '../../stores/overlays.js'
 
 const props = defineProps({ controller: { type: Object, required: true } })
@@ -15,8 +15,62 @@ const {
   selectedMediaClipId, selectMediaClip, updateMediaClip,
 } = props.controller
 
-/** 正在拖动的摄像头片段：记录抓取偏移与当前中心点（相对画面 0-1） */
+/** 正在拖动的摄像头片段：记录抓取偏移与当前中心点（画布 0-1 坐标） */
 const cameraDrag = ref(null)
+
+/** 录屏内框占整幅画布的比例，用于在“整幅场景”和“录屏内框”两套坐标间换算 */
+const screenFrame = computed(() => {
+  const style = sceneScreenStyle.value || {}
+  const top = parseFloat(style.top) || 0
+  const right = parseFloat(style.right) || 0
+  const bottom = parseFloat(style.bottom) || 0
+  const left = parseFloat(style.left) || 0
+  return {
+    left: left / 100,
+    top: top / 100,
+    width: Math.max(0.01, (100 - left - right) / 100),
+    height: Math.max(0.01, (100 - top - bottom) / 100),
+  }
+})
+
+const cameraLayerCameras = computed(() =>
+  activeCameraClips.value.filter((clip) => !clip.followZoom && clip.frameStyle !== 'hidden'))
+const cameraZoomCameras = computed(() =>
+  activeCameraClips.value.filter((clip) => !!clip.followZoom && clip.frameStyle !== 'hidden'))
+
+/** 画布坐标 → 摄像头所在图层的 0-1 坐标（跟随缩放时换算到录屏内框） */
+function toCameraLayer(clip, value, axis) {
+  if (!clip.followZoom) return value
+  const frame = screenFrame.value
+  const start = axis === 'x' ? frame.left : frame.top
+  const size = axis === 'x' ? frame.width : frame.height
+  return (value - start) / size
+}
+
+function fromCameraLayer(clip, value, axis) {
+  if (!clip.followZoom) return value
+  const frame = screenFrame.value
+  const start = axis === 'x' ? frame.left : frame.top
+  const size = axis === 'x' ? frame.width : frame.height
+  return start + value * size
+}
+
+/** 画布上的长度比例 → 图层内的长度比例（长度不含起点偏移） */
+function sizeToCameraLayer(clip, value, axis) {
+  if (!clip.followZoom) return value
+  const frame = screenFrame.value
+  return value / (axis === 'x' ? frame.width : frame.height)
+}
+
+function hasFreeCenter(clip) {
+  return Number.isFinite(clip.x) && Number.isFinite(clip.y)
+}
+
+function nearestAnchor(x, y) {
+  const column = x < 1 / 3 ? 'Left' : x > 2 / 3 ? 'Right' : 'Center'
+  const row = y < 1 / 3 ? 'top' : y > 2 / 3 ? 'bottom' : 'middle'
+  return `${row}${column}`
+}
 
 function onCameraPointerDown(event, clip) {
   if (event.button !== 0) return
@@ -24,17 +78,21 @@ function onCameraPointerDown(event, clip) {
   event.preventDefault()
   selectMediaClip(clip.id)
   const el = event.currentTarget
-  const stage = el.closest('.scene-screen')
-  if (!stage) return
+  const layer = el.parentElement
+  if (!layer) return
   const rect = el.getBoundingClientRect()
-  const area = stage.getBoundingClientRect()
+  const area = layer.getBoundingClientRect()
   if (!area.width || !area.height) return
+  // 以元素实际中心为准：九宫格锚点定位的是边缘，不能直接当作中心
+  const layerX = (rect.left + rect.width / 2 - area.left) / area.width
+  const layerY = (rect.top + rect.height / 2 - area.top) / area.height
   cameraDrag.value = {
     id: clip.id,
+    followZoom: !!clip.followZoom,
     grabX: (event.clientX - (rect.left + rect.width / 2)) / area.width,
     grabY: (event.clientY - (rect.top + rect.height / 2)) / area.height,
-    cx: (rect.left + rect.width / 2 - area.left) / area.width,
-    cy: (rect.top + rect.height / 2 - area.top) / area.height,
+    x: fromCameraLayer(clip, layerX, 'x'),
+    y: fromCameraLayer(clip, layerY, 'y'),
     area: { left: area.left, top: area.top, width: area.width, height: area.height },
   }
   el.setPointerCapture?.(event.pointerId)
@@ -44,50 +102,105 @@ function onCameraPointerMove(event) {
   const d = cameraDrag.value
   if (!d) return
   const { area } = d
+  const layerX = (event.clientX - area.left) / area.width - d.grabX
+  const layerY = (event.clientY - area.top) / area.height - d.grabY
   cameraDrag.value = {
     ...d,
-    cx: (event.clientX - area.left) / area.width - d.grabX,
-    cy: (event.clientY - area.top) / area.height - d.grabY,
+    x: fromCameraLayer({ followZoom: d.followZoom }, layerX, 'x'),
+    y: fromCameraLayer({ followZoom: d.followZoom }, layerY, 'y'),
   }
 }
 
-/** 松开后吸附到最近的九宫格锚点（与悬浮预览、导出合成保持一致） */
+/** 松开后保存自由坐标，不吸附九宫格；position 只用于高亮当前所在区域 */
 function onCameraPointerUp() {
   const d = cameraDrag.value
   if (!d) return
   cameraDrag.value = null
-  const cx = Math.min(1, Math.max(0, d.cx))
-  const cy = Math.min(1, Math.max(0, d.cy))
-  const column = cx < 1 / 3 ? 'Left' : cx > 2 / 3 ? 'Right' : 'Center'
-  const row = cy < 1 / 3 ? 'top' : cy > 2 / 3 ? 'bottom' : 'middle'
-  updateMediaClip(d.id, { position: `${row}${column}` })
+  const x = Math.min(1, Math.max(0, d.x))
+  const y = Math.min(1, Math.max(0, d.y))
+  updateMediaClip(d.id, { x, y, position: nearestAnchor(x, y) })
+}
+
+/** 画框尺寸：有显式宽高用它，否则高度按 scale 推导并保持源视频比例 */
+function cameraBox(clip) {
+  const frame = screenFrame.value
+  const scale = Number(clip.scale) || 1
+  const canvasHeight = Number(clip.boxHeight) > 0
+    ? Number(clip.boxHeight)
+    : Math.min(0.72, 0.28 * scale) * frame.height
+  let canvasWidth = Number(clip.boxWidth) > 0 ? Number(clip.boxWidth) : null
+  // 柔和模糊需要在已知画框上做一圈玻璃边，缺省按正方形处理，与导出保持一致
+  if (clip.frameStyle === 'soft' && canvasWidth == null) canvasWidth = canvasHeight
+  return {
+    width: canvasWidth == null ? null : sizeToCameraLayer(clip, canvasWidth, 'x'),
+    height: sizeToCameraLayer(clip, canvasHeight, 'y'),
+  }
+}
+
+/** 阴影强度 → 两层投影，比例对齐导出：外层远而淡，内层贴边定轮廓 */
+function applyCameraShadow(style, clip) {
+  const strength = cameraShadowStrength(clip.shadow)
+  if (strength <= 0) return
+  const ambient = `0 ${(13 * strength).toFixed(1)}px ${(28 * strength).toFixed(1)}px rgba(0, 0, 0, ${(0.5 * strength).toFixed(2)})`
+  const contact = `0 ${(3 * strength).toFixed(1)}px ${(5 * strength).toFixed(1)}px rgba(0, 0, 0, ${(0.62 * strength).toFixed(2)})`
+  style.boxShadow = `${ambient}, ${contact}`
+}
+
+/** 柔和模糊强度 → 羽化带宽与玻璃模糊量，交给 CSS 变量驱动遮罩渐变 */
+function applySoftFrame(style, clip) {
+  if (clip.frameStyle !== 'soft') return
+  const level = cameraSoftBlur(clip.softBlur)
+  style['--soft-band'] = `${Math.round(8 + 12 * level)}%`
+  style['--glass-blur'] = `${(4 + 8 * level).toFixed(1)}px`
 }
 
 function cameraStyle(clip) {
+  const box = cameraBox(clip)
+  const mirror = clip.mirror ? ' scaleX(-1)' : ''
   const style = {
-    height: `${Math.min(72, 28 * (Number(clip.scale) || 1))}%`,
-    borderRadius: clip.shape === 'circle' ? '50%' : clip.shape === 'rect' ? '0' : '14%',
+    height: `${box.height * 100}%`,
+    width: box.width == null ? 'auto' : `${box.width * 100}%`,
+    borderRadius: clip.shape === 'circle'
+      ? '50%'
+      : clip.shape === 'rect' ? '0' : `${Math.round((Number(clip.cornerRadius ?? 0.14)) * 100)}%`,
   }
-  const d = cameraDrag.value
-  if (d && d.id === clip.id) {
-    // 拖动中跟随指针中心，松开后再吸附到九宫格
-    style.left = `${d.cx * 100}%`
-    style.top = `${d.cy * 100}%`
+  applyCameraShadow(style, clip)
+  applySoftFrame(style, clip)
+  const drag = cameraDrag.value
+  if (drag && drag.id === clip.id) {
+    const x = toCameraLayer(clip, drag.x, 'x')
+    const y = toCameraLayer(clip, drag.y, 'y')
+    style.left = `${x * 100}%`
+    style.top = `${y * 100}%`
     style.right = 'auto'
     style.bottom = 'auto'
-    style.transform = 'translate(-50%, -50%)'
+    style.transform = `translate(-50%, -50%)${mirror}`
     style.zIndex = 9
     return style
   }
+  if (hasFreeCenter(clip)) {
+    const x = toCameraLayer(clip, clip.x, 'x')
+    const y = toCameraLayer(clip, clip.y, 'y')
+    style.left = `${x * 100}%`
+    style.top = `${y * 100}%`
+    style.transform = `translate(-50%, -50%)${mirror}`
+    return style
+  }
+  // 未自由定位时沿用九宫格锚点（相对录屏内框）
+  const frame = screenFrame.value
+  const margin = Number(clip.margin ?? 0.04)
   const position = clip.position || 'bottomRight'
-  if (position.startsWith('top')) style.top = '5%'
-  else if (position.startsWith('bottom')) style.bottom = '5%'
-  else { style.top = '50%'; style.transform = 'translateY(-50%)' }
-  if (position.endsWith('Left')) style.left = '3%'
-  else if (position.endsWith('Right')) style.right = '3%'
+  const layer = clip.followZoom
+    ? { left: 0, top: 0, width: 1, height: 1 }
+    : frame
+  if (position.startsWith('top')) style.top = `${(layer.top + margin * layer.height) * 100}%`
+  else if (position.startsWith('bottom')) style.bottom = `${(1 - layer.top - layer.height + margin * layer.height) * 100}%`
+  else { style.top = '50%'; style.transform = `translateY(-50%)${mirror}` }
+  if (position.endsWith('Left')) style.left = `${(layer.left + margin * layer.width) * 100}%`
+  else if (position.endsWith('Right')) style.right = `${(1 - layer.left - layer.width + margin * layer.width) * 100}%`
   else {
     style.left = '50%'
-    style.transform = style.transform ? 'translate(-50%, -50%)' : 'translateX(-50%)'
+    style.transform = style.transform ? `translate(-50%, -50%)${mirror}` : `translateX(-50%)${mirror}`
   }
   return style
 }
@@ -150,10 +263,32 @@ onBeforeUnmount(() => clearTimeout(stageClickTimer))
                   <AppIcon name="video" :size="30" />
                   <span>时间轴为空 · 从左侧素材库添加片段</span>
                 </div>
+                <!-- 跟随缩放的摄像头：放在 zoom 层内，与录屏一起放大 -->
+                <template v-for="clip in cameraZoomCameras" :key="clip.id">
+                  <video :ref="(el) => setMediaElement(clip.id, el)"
+                    class="camera-preview"
+                    :class="[`shape-${clip.shape || 'round'}`, { selected: selectedMediaClipId === clip.id, dragging: cameraDrag && cameraDrag.id === clip.id, 'is-soft': clip.frameStyle === 'soft' }]"
+                    :style="cameraStyle(clip)"
+                    draggable="false"
+                    @pointerdown="onCameraPointerDown($event, clip)"
+                    @pointermove="onCameraPointerMove"
+                    @pointerup="onCameraPointerUp"
+                    @pointercancel="onCameraPointerUp"
+                    @click.stop
+                    :src="clip.videoUrl" muted playsinline preload="auto"></video>
+                  <div v-if="clip.frameStyle === 'soft'" class="camera-glass"
+                    :class="`shape-${clip.shape || 'round'}`" :style="cameraStyle(clip)"></div>
+                </template>
               </div>
-              <video v-for="clip in activeCameraClips" :key="clip.id" :ref="(el) => setMediaElement(clip.id, el)"
+              <canvas v-if="previewSrc" ref="cursorCanvas" class="cursor-overlay-canvas" :width="canvasW" :height="canvasH"></canvas>
+            </div>
+          </div>
+          <!-- 固定摄像头层：覆盖整幅场景，可拖到背景/留白区 -->
+          <div class="scene-cameras">
+            <template v-for="clip in cameraLayerCameras" :key="clip.id">
+              <video :ref="(el) => setMediaElement(clip.id, el)"
                 class="camera-preview"
-                :class="[`shape-${clip.shape || 'round'}`, { selected: selectedMediaClipId === clip.id, dragging: cameraDrag && cameraDrag.id === clip.id }]"
+                :class="[`shape-${clip.shape || 'round'}`, { selected: selectedMediaClipId === clip.id, dragging: cameraDrag && cameraDrag.id === clip.id, 'is-soft': clip.frameStyle === 'soft' }]"
                 :style="cameraStyle(clip)"
                 draggable="false"
                 @pointerdown="onCameraPointerDown($event, clip)"
@@ -162,8 +297,9 @@ onBeforeUnmount(() => clearTimeout(stageClickTimer))
                 @pointercancel="onCameraPointerUp"
                 @click.stop
                 :src="clip.videoUrl" muted playsinline preload="auto"></video>
-              <canvas v-if="previewSrc" ref="cursorCanvas" class="cursor-overlay-canvas" :width="canvasW" :height="canvasH"></canvas>
-            </div>
+              <div v-if="clip.frameStyle === 'soft'" class="camera-glass"
+                :class="`shape-${clip.shape || 'round'}`" :style="cameraStyle(clip)"></div>
+            </template>
           </div>
           <div
             v-for="ann in visibleBlurAnnotations"
@@ -216,6 +352,8 @@ onBeforeUnmount(() => clearTimeout(stageClickTimer))
 .blur-mask.selected { outline: 2px solid var(--color-primary, #4a7fd4); outline-offset: 2px; }
 .video-empty { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 8px; color: #8494b0; font-size: 12px; }
 .scene-screen { position: absolute; overflow: hidden; background: linear-gradient(180deg, #eef1f6, #dde3ec); }
+/* 固定摄像头覆盖整幅场景，因此可以拖到背景与留白区 */
+.scene-cameras { position: absolute; inset: 0; z-index: 5; pointer-events: none; }
 .scene-fs { position: absolute; top: 8px; right: 8px; z-index: 12; width: 26px; height: 26px; border-radius: 6px; background: rgba(10,16,28,.42); color: #fff; display: grid; place-items: center; opacity: .85; transition: opacity var(--transition), background var(--transition); }
 .scene-fs:hover { opacity: 1; background: rgba(10,16,28,.6); }
 .stage-controls { height: 46px; flex: 0 0 46px; display: grid; grid-template-columns: 1fr auto 1fr; align-items: center; gap: 10px; padding: 0 16px; background: var(--color-bg); border-top: 1px solid var(--border-color); overflow: hidden; }
@@ -265,10 +403,45 @@ onBeforeUnmount(() => clearTimeout(stageClickTimer))
 @keyframes capRise { 0%,100% { transform: translate(-50%, 8px); opacity: .5; } 50% { transform: translate(-50%, 0); opacity: 1; } }
 @keyframes capPop { 0%,100% { transform: translate(-50%, 0) scale(.94); opacity: .6; } 50% { transform: translate(-50%, 0) scale(1); opacity: 1; } }
 .zoom-stage { position: absolute; inset: 0; transform-origin: 0 0; will-change: transform; background: #0e1524; }
-.camera-preview { position: absolute; width: auto; max-width: 46%; object-fit: cover; overflow: hidden; pointer-events: auto; cursor: grab; touch-action: none; background: #111; z-index: 4; }
+.camera-preview { position: absolute; width: auto; max-width: 96%; object-fit: cover; overflow: hidden; pointer-events: auto; cursor: grab; touch-action: none; background: #111; z-index: 4; }
 .camera-preview:hover { outline: 1px dashed rgba(255, 255, 255, 0.45); outline-offset: 2px; }
 .camera-preview.selected { outline: 2px solid var(--color-primary, #4a7fd4); outline-offset: 2px; }
 .camera-preview.dragging { cursor: grabbing; opacity: 0.92; }
 .camera-preview.shape-circle { aspect-ratio: 1; }
+/* 柔和模糊：整层向内羽化并渐隐，外圈叠加模糊，中心保持清晰，与原版一致 */
+.camera-preview.is-soft {
+  mask-image: linear-gradient(to right, transparent, #000 var(--soft-band, 10%), #000 calc(100% - var(--soft-band, 10%)), transparent),
+    linear-gradient(to bottom, transparent, #000 var(--soft-band, 10%), #000 calc(100% - var(--soft-band, 10%)), transparent);
+  mask-composite: intersect;
+  -webkit-mask-image: linear-gradient(to right, transparent, #000 var(--soft-band, 10%), #000 calc(100% - var(--soft-band, 10%)), transparent),
+    linear-gradient(to bottom, transparent, #000 var(--soft-band, 10%), #000 calc(100% - var(--soft-band, 10%)), transparent);
+  -webkit-mask-composite: source-in;
+}
+.camera-preview.is-soft.shape-circle {
+  mask-image: radial-gradient(closest-side, #000 82%, transparent 100%);
+  -webkit-mask-image: radial-gradient(closest-side, #000 82%, transparent 100%);
+}
+/* 模糊从内向外逐渐加重，且向内侧淡出，观感是氛围光带而不是一圈硬边玻璃 */
+.camera-glass {
+  position: absolute; pointer-events: none; z-index: 5;
+  backdrop-filter: blur(var(--glass-blur, 8px)) saturate(1.04);
+  -webkit-backdrop-filter: blur(var(--glass-blur, 8px)) saturate(1.04);
+  mask-image: linear-gradient(to bottom, #000, transparent var(--soft-band, 14%)),
+    linear-gradient(to top, #000, transparent var(--soft-band, 14%)),
+    linear-gradient(to right, #000, transparent var(--soft-band, 14%)),
+    linear-gradient(to left, #000, transparent var(--soft-band, 14%));
+  mask-size: 100% 100%;
+  mask-repeat: no-repeat;
+  -webkit-mask-image: linear-gradient(to bottom, #000, transparent var(--soft-band, 14%)),
+    linear-gradient(to top, #000, transparent var(--soft-band, 14%)),
+    linear-gradient(to right, #000, transparent var(--soft-band, 14%)),
+    linear-gradient(to left, #000, transparent var(--soft-band, 14%));
+  -webkit-mask-size: 100% 100%;
+  -webkit-mask-repeat: no-repeat;
+}
+.camera-glass.shape-circle {
+  mask-image: radial-gradient(closest-side, transparent 52%, #000 96%);
+  -webkit-mask-image: radial-gradient(closest-side, transparent 52%, #000 96%);
+}
 .cursor-overlay-canvas { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; z-index: 5; }
 </style>

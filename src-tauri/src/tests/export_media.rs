@@ -66,6 +66,112 @@ fn export_blur_region_darkens_pixels() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// 圆角必须真正露出背景：防止 alpha 表达式回绕或静态图层把整帧盖掉
+#[test]
+fn export_rounded_corners_reveal_background() {
+    let ffmpeg = find_ffmpeg();
+    if !ffmpeg.is_file() {
+        return;
+    }
+    let dir = test_dir("rl-rounded-corners");
+    let screen = dir.join("screen.mp4");
+    generate_lavfi(
+        &ffmpeg,
+        &screen,
+        "color=c=red:s=640x360:d=2:r=15",
+        Some("yuv420p"),
+    );
+    let output = dir.join("rounded.mp4");
+    let mut settings = export_settings(&output, 15);
+    settings.background = "#0000ff".into();
+    settings.corner_radius = 40;
+    let clips = vec![screen_clip("screen", "screen", &screen, 2.0)];
+    run_export_inner(
+        &ffmpeg,
+        &clips,
+        &settings,
+        &|_| {},
+        &ExportControl::default(),
+    )
+    .expect("圆角场景导出失败");
+
+    let frame = decode_rgb_frame(&ffmpeg, &output, "1.0");
+    let corner = &frame[0..3];
+    let center = ((360 / 2) * 640 + 320) * 3;
+    let center = &frame[center..center + 3];
+    assert!(
+        corner[2] > 120 && corner[0] < 120,
+        "左上角没有露出蓝色背景：{corner:?}"
+    );
+    assert!(
+        center[0] > 120 && center[2] < 120,
+        "画面中心不应被圆角图层覆盖：{center:?}"
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// 摄像头可自由拖到背景/留白区：坐标按整幅画布计算，而不是被限制在录屏内框
+#[test]
+fn export_camera_can_sit_in_scene_padding() {
+    let ffmpeg = find_ffmpeg();
+    if !ffmpeg.is_file() {
+        return;
+    }
+    let dir = test_dir("rl-camera-free");
+    let screen = dir.join("screen.mp4");
+    let camera = dir.join("camera.mp4");
+    generate_lavfi(
+        &ffmpeg,
+        &screen,
+        "color=c=blue:s=640x360:d=2:r=15",
+        Some("yuv420p"),
+    );
+    generate_lavfi(
+        &ffmpeg,
+        &camera,
+        "color=c=red:s=160x160:d=2:r=15",
+        Some("yuv420p"),
+    );
+    let output = dir.join("free.mp4");
+    let mut cam = media_clip("camera", &camera, "camera");
+    cam.trim_end = 2.0;
+    cam.shape = "rect".into();
+    cam.x = Some(0.1);
+    cam.y = Some(0.1);
+    cam.box_width = Some(0.12);
+    cam.box_height = Some(0.2);
+    cam.muted = true;
+    let mut settings = export_settings(&output, 15);
+    settings.background = "#ffffff".into();
+    settings.padding = 40;
+    settings.media_clips = Some(vec![cam]);
+    let clips = vec![screen_clip("screen", "screen", &screen, 2.0)];
+    run_export_inner(
+        &ffmpeg,
+        &clips,
+        &settings,
+        &|_| {},
+        &ExportControl::default(),
+    )
+    .expect("自由定位摄像头导出失败");
+
+    let frame = decode_rgb_frame(&ffmpeg, &output, "1.0");
+    // 画布左上角属于留白背景区，摄像头必须能盖在这里
+    let padding = (10 * 640 + 64) * 3;
+    assert!(
+        frame[padding] > 150 && frame[padding + 1] < 100,
+        "摄像头没有出现在留白区：{:?}",
+        &frame[padding..padding + 3]
+    );
+    let center = (180 * 640 + 320) * 3;
+    assert!(
+        frame[center + 2] > 150 && frame[center] < 120,
+        "录屏中心应保持蓝色：{:?}",
+        &frame[center..center + 3]
+    );
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// 取消导出：FFmpeg 被终止并删除半成品，前端能区分“取消”与“失败”
 #[test]
 fn cancel_export_stops_process_and_removes_output() {

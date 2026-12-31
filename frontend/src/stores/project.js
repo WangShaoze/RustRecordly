@@ -3,7 +3,7 @@ import { invoke, assetUrl } from '../api'
 import { deleteAsset } from './assets'
 import {
   clips, totalDuration, resetClips, restoreTimeline, serializeTimeline, serializeMediaTimeline,
-  timelineDirty,
+  timelineDirty, cameraShadowStrength, cameraSoftBlur,
 } from './editor'
 import { serializeOverlays, restoreOverlays } from './overlays'
 import { cursorCfg } from './cursor'
@@ -133,6 +133,17 @@ function mediaTimelineFromProject(data, dir, duration) {
       position: media.camera.position || 'bottomRight',
       shape: media.camera.shape || 'round',
       scale: Number(media.camera.scale) || 1,
+      x: Number.isFinite(media.camera.x) ? media.camera.x : null,
+      y: Number.isFinite(media.camera.y) ? media.camera.y : null,
+      boxWidth: Number(media.camera.boxWidth) > 0 ? Number(media.camera.boxWidth) : null,
+      boxHeight: Number(media.camera.boxHeight) > 0 ? Number(media.camera.boxHeight) : null,
+      cornerRadius: Number(media.camera.cornerRadius ?? 0.14),
+      margin: Number(media.camera.margin ?? 0.04),
+      frameStyle: media.camera.frameStyle || 'standard',
+      shadow: cameraShadowStrength(media.camera.shadow),
+      softBlur: cameraSoftBlur(media.camera.softBlur),
+      mirror: !!media.camera.mirror,
+      followZoom: !!media.camera.followZoom,
       muted: true, volume: 1,
     })
   }
@@ -234,7 +245,15 @@ export function buildProjectContent(scene = null) {
     media: {
       screen: timeline[0]?.path ? { path: timeline[0].path } : null,
       camera: camera
-        ? { path: camera.path, position: camera.position, shape: camera.shape, scale: camera.scale }
+        ? {
+            path: camera.path, position: camera.position, shape: camera.shape, scale: camera.scale,
+            x: camera.x ?? null, y: camera.y ?? null,
+            boxWidth: camera.boxWidth ?? null, boxHeight: camera.boxHeight ?? null,
+            cornerRadius: camera.cornerRadius ?? 0.14, margin: camera.margin ?? 0.04,
+            frameStyle: camera.frameStyle || 'standard',
+            shadow: cameraShadowStrength(camera.shadow), softBlur: cameraSoftBlur(camera.softBlur),
+            mirror: !!camera.mirror, followZoom: !!camera.followZoom,
+          }
         : null,
       audio: audio.map((c) => ({ kind: c.name, name: c.name, path: c.path })),
     },

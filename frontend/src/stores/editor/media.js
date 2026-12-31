@@ -3,6 +3,7 @@ import { importAssetToProject, releaseAsset } from '../assets'
 import {
   clips, mediaTracks, mediaClips, selectedMediaClipId, selectedTrackId,
   MIN_SOURCE, newId, outputDuration, mediaClipStart, screenClipStart, commit,
+  cameraShadowStrength, cameraSoftBlur,
 } from './timeline.js'
 
 export function syncLinkedMedia() {
@@ -54,6 +55,14 @@ export function linkedMediaFor(screen) {
       videoUrl: assetUrl(screen.camera.path),
       position: screen.camera.position || 'bottomRight', shape: screen.camera.shape || 'round',
       scale: Number(screen.camera.scale) || 1,
+      x: screen.camera.x ?? null, y: screen.camera.y ?? null,
+      boxWidth: screen.camera.boxWidth ?? null, boxHeight: screen.camera.boxHeight ?? null,
+      cornerRadius: Number(screen.camera.cornerRadius ?? 0.14),
+      margin: Number(screen.camera.margin ?? 0.04),
+      frameStyle: screen.camera.frameStyle || 'standard',
+      shadow: cameraShadowStrength(screen.camera.shadow), softBlur: cameraSoftBlur(screen.camera.softBlur),
+      mirror: !!screen.camera.mirror,
+      followZoom: !!screen.camera.followZoom,
       muted: true,
     })
   }

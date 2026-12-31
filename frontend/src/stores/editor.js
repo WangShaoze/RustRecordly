@@ -23,6 +23,7 @@ export {
   selectedClip, selectedMediaClip,
   outputDuration, totalDuration, totalDurationLabel, mediaClipStart,
   canUndo, canRedo, resetClips, serializeTimeline,
+  cameraShadowStrength, cameraSoftBlur,
 } from './editor/timeline.js'
 
 export {

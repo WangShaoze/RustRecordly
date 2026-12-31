@@ -4,6 +4,7 @@ import { prepareOverlays, zoomItemsForExport, blurRegionsForExport } from '../ov
 import { cursorItemsForExport } from '../cursor'
 import {
   clips, mediaTracks, mediaClips, timelineDirty, mediaClipStart,
+  cameraShadowStrength, cameraSoftBlur,
 } from './timeline.js'
 import { syncLinkedMedia } from './media.js'
 
@@ -108,6 +109,16 @@ function mediaClipsForExport() {
       trim_start: clip.trimStart, trim_end: clip.trimEnd, speed: clip.speed,
       timeline_start: mediaClipStart(clip), position: clip.position || 'bottomRight',
       shape: clip.shape || 'round', scale: clip.scale || 1,
+      x: Number.isFinite(clip.x) ? clip.x : null,
+      y: Number.isFinite(clip.y) ? clip.y : null,
+      box_width: Number(clip.boxWidth) > 0 ? Number(clip.boxWidth) : null,
+      box_height: Number(clip.boxHeight) > 0 ? Number(clip.boxHeight) : null,
+      corner_radius: Number(clip.cornerRadius ?? 0.14),
+      margin: Number(clip.margin ?? 0.04),
+      frame_style: clip.frameStyle || 'standard',
+      shadow: cameraShadowStrength(clip.shadow),
+      soft_blur: cameraSoftBlur(clip.softBlur),
+      mirror: !!clip.mirror, follow_zoom: !!clip.followZoom,
       muted: !!clip.muted || !!track?.muted, volume: clip.volume ?? 1,
       visible: track?.visible !== false,
     }
